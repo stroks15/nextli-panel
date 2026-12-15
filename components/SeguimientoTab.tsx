@@ -1,9 +1,10 @@
 "use client";
 
 import { useState } from "react";
+import { Check, Copy, ExternalLink, Search } from "lucide-react";
 import { normalizarCodigoNXT } from "@/lib/codigo-nxt";
 import type { Panel } from "@/lib/store";
-import type { EstadoPedido, Pedido } from "@/lib/types";
+import type { EstadoPedido, Pedido, PedidoEvento } from "@/lib/types";
 import { Aviso, claseInput, formatoFechaHora, useAvisoTemporal } from "./ui";
 
 export const PASOS_SEGUIMIENTO: { estado: EstadoPedido; etiqueta: string }[] = [
@@ -18,10 +19,21 @@ export const PASOS_SEGUIMIENTO: { estado: EstadoPedido; etiqueta: string }[] = [
 export function LineaTiempo({
   estado,
   comunitaria,
+  eventos,
+  creadoEn,
 }: {
   estado: EstadoPedido;
   comunitaria?: boolean;
+  /** Fechas por paso (eventos del pedido) para mostrar cuándo ocurrió cada uno. */
+  eventos?: { estado: EstadoPedido; creadoEn: string }[];
+  creadoEn?: string;
 }) {
+  const fechaPorEstado = new Map<EstadoPedido, string>();
+  for (const e of eventos || []) fechaPorEstado.set(e.estado, e.creadoEn);
+  if (creadoEn && !fechaPorEstado.has("confirmado")) {
+    // El registro inicial también cuenta como referencia del primer paso.
+    fechaPorEstado.set("confirmado", creadoEn);
+  }
   const pasos = PASOS_SEGUIMIENTO.map((p) =>
     comunitaria && p.estado === "en_entrega"
       ? { estado: "en_entrega" as EstadoPedido, etiqueta: "Certificado listo" }
@@ -50,20 +62,27 @@ export function LineaTiempo({
                       : "bg-slate-200 text-slate-500 dark:bg-slate-700 dark:text-slate-400"
                 }`}
               >
-                {hecho ? "✓" : i + 1}
+                {hecho ? <Check className="h-4 w-4" aria-hidden /> : i + 1}
               </span>
               {i < pasos.length - 1 && (
                 <span className={`h-8 w-0.5 ${hecho ? "bg-emerald-500" : "bg-slate-200 dark:bg-slate-700"}`} />
               )}
             </div>
-            <p
-              className={`pb-6 pt-1 text-base ${
-                actual ? "font-bold" : hecho ? "font-semibold" : "text-slate-500 dark:text-slate-400"
-              }`}
-            >
-              {paso.etiqueta}
-              {actual && <span className="ml-2 text-sm font-semibold text-emerald-600">· paso actual</span>}
-            </p>
+            <div className="pb-6 pt-1">
+              <p
+                className={`text-base ${
+                  actual ? "font-bold" : hecho ? "font-semibold" : "text-slate-500 dark:text-slate-400"
+                }`}
+              >
+                {paso.etiqueta}
+                {actual && <span className="ml-2 text-sm font-semibold text-emerald-600">· paso actual</span>}
+              </p>
+              {(hecho || actual) && fechaPorEstado.get(paso.estado) && (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {formatoFechaHora(fechaPorEstado.get(paso.estado) as string)}
+                </p>
+              )}
+            </div>
           </li>
         );
       })}
@@ -110,8 +129,8 @@ export default function SeguimientoTab({ panel }: { panel: Panel }) {
             onChange={(e) => setCodigo(e.target.value)}
             autoCapitalize="characters"
           />
-          <button onClick={buscar} className="min-h-14 rounded-2xl bg-emerald-500 px-6 py-3 font-bold text-white active:bg-emerald-600">
-            Buscar
+          <button onClick={buscar} className="flex min-h-14 items-center justify-center gap-2 rounded-2xl bg-emerald-500 px-6 py-3 font-bold text-white active:bg-emerald-600">
+            <Search className="h-5 w-5" aria-hidden /> Buscar
           </button>
         </div>
         {error && (
@@ -119,9 +138,9 @@ export default function SeguimientoTab({ panel }: { panel: Panel }) {
             <Aviso tipo="error" texto={error} />
           </div>
         )}
-        {aviso && (
+        {aviso.texto && (
           <div className="mt-3">
-            <Aviso texto={aviso} />
+            <Aviso tipo={aviso.tipo} texto={aviso.texto} />
           </div>
         )}
       </div>
@@ -142,25 +161,33 @@ export default function SeguimientoTab({ panel }: { panel: Panel }) {
             <LineaTiempo
               estado={encontrado.estado}
               comunitaria={encontrado.servicio === "Cremación comunitaria"}
+              creadoEn={encontrado.creadoEn}
+              eventos={(panel.datos?.eventos || [])
+                .filter((e: PedidoEvento) => e.pedidoId === encontrado.id || e.codigo === encontrado.codigo)
+                .map((e) => ({ estado: e.estado, creadoEn: e.creadoEn }))}
             />
           </div>
           <div className="grid gap-2 sm:grid-cols-2">
             <button
               onClick={async () => {
-                await navigator.clipboard.writeText(enlace).catch(() => undefined);
-                mostrarAviso("Enlace de seguimiento copiado: " + enlace);
+                try {
+                  await navigator.clipboard.writeText(enlace);
+                  mostrarAviso("Enlace de seguimiento copiado: " + enlace);
+                } catch {
+                  mostrarAviso("No se pudo copiar automáticamente; el enlace es: " + enlace, "info");
+                }
               }}
-              className="min-h-14 rounded-2xl border-2 border-emerald-500 px-4 py-3 font-bold text-emerald-700 dark:text-emerald-300"
+              className="flex min-h-14 items-center justify-center gap-2 rounded-2xl border-2 border-emerald-500 px-4 py-3 font-bold text-emerald-700 dark:text-emerald-300"
             >
-              Copiar enlace para el cliente
+              <Copy className="h-5 w-5" aria-hidden /> Copiar enlace para el cliente
             </button>
             <a
               href={enlace}
               target="_blank"
               rel="noreferrer"
-              className="flex min-h-14 items-center justify-center rounded-2xl bg-emerald-500 px-4 py-3 font-bold text-white"
+              className="flex min-h-14 items-center justify-center gap-2 rounded-2xl bg-emerald-500 px-4 py-3 font-bold text-white"
             >
-              Abrir vista del cliente
+              <ExternalLink className="h-5 w-5" aria-hidden /> Abrir vista del cliente
             </a>
           </div>
         </div>

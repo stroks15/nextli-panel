@@ -39,7 +39,15 @@ export const ORDEN_ESTADOS: EstadoPedido[] = [
   "finalizado",
 ];
 
-export function estadoAnterior(estado: EstadoPedido): EstadoPedido | null {
+export function estadoAnterior(
+  estado: EstadoPedido,
+  servicio?: string
+): EstadoPedido | null {
+  // Cremación comunitaria: de «finalizado» (certificado digital enviado) se
+  // regresa a «en_cremacion», no a «en_entrega» (no hay entrega física).
+  if (estado === "finalizado" && servicio === "Cremación comunitaria") {
+    return "en_cremacion";
+  }
   const i = ORDEN_ESTADOS.indexOf(estado);
   return i > 0 ? ORDEN_ESTADOS[i - 1] : null;
 }

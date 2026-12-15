@@ -1,4 +1,4 @@
-import { autoBotsBase } from "./plantillas";
+import { autoBotsBase, autoBotsPalabraClaveSemilla } from "./plantillas";
 import type { AutoBot, MensajeLog, Pedido, PedidoEvento } from "./types";
 
 // Datos semilla del modo demostración (sin Supabase ni Meta configurados).
@@ -101,60 +101,7 @@ export function pedidosSemilla(): Pedido[] {
 }
 
 export function autoBotsSemilla(): AutoBot[] {
-  const ejemplos: AutoBot[] = [
-    {
-      id: "ejemplo-catalogo",
-      nombre: "Catálogo de urnas",
-      tipo: "palabra_clave",
-      etapa: "",
-      disparadores: ["catálogo", "catalogo", "urnas", "modelos de urna"],
-      coincidencia: "contiene",
-      prioridad: 20,
-      cooldownMinutos: 60,
-      activo: true,
-      plantilla:
-        "Hola, {tutor}. Con gusto te compartimos nuestro catálogo de urnas para que puedas verlas con calma, sin prisa y sin compromiso. Si alguna te hace sentir que honra la memoria de tu compañero, cuéntanos y te acompañamos en el siguiente paso.",
-      plantillaOriginal: "",
-      mensajePrimero: true,
-      adjuntos: [],
-      esBase: false,
-    },
-    {
-      id: "ejemplo-precios",
-      nombre: "Precios y servicios",
-      tipo: "palabra_clave",
-      etapa: "",
-      disparadores: ["precio", "precios", "cuesta", "costo", "cotización"],
-      coincidencia: "contiene",
-      prioridad: 30,
-      cooldownMinutos: 30,
-      activo: true,
-      plantilla:
-        "Hola. Sabemos que buscar esta información suele llegar en un momento difícil, así que te la compartimos con claridad: la cremación individual es desde $1,750 MXN y la cremación comunitaria de $800 a $1,100 MXN con certificado digital. También contamos con eutanasia asistida con médicos veterinarios. Si quieres, cuéntanos el peso aproximado de tu compañero y te orientamos sin compromiso.",
-      plantillaOriginal: "",
-      mensajePrimero: true,
-      adjuntos: [],
-      esBase: false,
-    },
-    {
-      id: "ejemplo-eutanasia",
-      nombre: "Eutanasia asistida",
-      tipo: "palabra_clave",
-      etapa: "",
-      disparadores: ["eutanasia", "dormir", "descanso asistido"],
-      coincidencia: "contiene",
-      prioridad: 25,
-      cooldownMinutos: 60,
-      activo: true,
-      plantilla:
-        "Hola. La eutanasia asistida la realizan médicos veterinarios con un trato sereno y respetuoso, pensando primero en que tu compañero no sufra y en que tú puedas despedirte a tu ritmo. Si deseas, una persona de nuestro equipo puede platicarlo contigo con calma y sin compromiso.",
-      plantillaOriginal: "",
-      mensajePrimero: true,
-      adjuntos: [],
-      esBase: false,
-    },
-  ];
-  return [...autoBotsBase(), ...ejemplos];
+  return [...autoBotsBase(), ...autoBotsPalabraClaveSemilla()];
 }
 
 export function eventosSemilla(): PedidoEvento[] {

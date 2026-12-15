@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
+import { Copy, Paperclip, Pencil, Plus, Trash2, X } from "lucide-react";
 import { formatoTamano, validarAdjunto, LIMITES_ADJUNTOS } from "@/lib/adjuntos";
 import { buscarAutoBot } from "@/lib/bot-engine";
 import { clasificarMensaje, parsearMensajeConfigurador } from "@/lib/parser";
@@ -14,6 +15,7 @@ import {
   Campo,
   DialogoConfirmacion,
   Interruptor,
+  ModalFormulario,
   claseInput,
   useAvisoTemporal,
 } from "./ui";
@@ -33,17 +35,43 @@ function EditorBot({
   botInicial: AutoBot;
   panel: Panel;
   onCerrar: () => void;
-  onAviso: (t: string) => void;
+  onAviso: (t: string, tipo?: "ok" | "error" | "info") => void;
 }) {
   const [bot, setBot] = useState<AutoBot>(structuredClone(botInicial));
+  // Texto libre de disparadores: permite Enter y líneas vacías mientras se
+  // escribe; se convierte a lista al guardar.
+  const [textoDisparadores, setTextoDisparadores] = useState(
+    botInicial.disparadores.join("\n")
+  );
   const [error, setError] = useState("");
+  const [subiendo, setSubiendo] = useState(false);
   const inputAdjunto = useRef<HTMLInputElement>(null);
   const set = (k: keyof AutoBot, v: unknown) => setBot((b) => ({ ...b, [k]: v }));
 
-  const agregarAdjunto = (archivo: File) => {
+  const agregarAdjunto = async (archivo: File) => {
     const validacion = validarAdjunto(archivo.name, archivo.type, archivo.size);
     if (!validacion.ok) {
       setError(validacion.error);
+      return;
+    }
+    if (panel.modoReal) {
+      // Subida real a Supabase Storage vía API autenticada.
+      setSubiendo(true);
+      setError("");
+      try {
+        const adjunto = await panel.subirAdjunto(archivo, bot.id);
+        setBot((b) => ({
+          ...b,
+          adjuntos: [...b.adjuntos, { ...adjunto, orden: b.adjuntos.length }],
+        }));
+        onAviso(`Adjunto «${archivo.name}» subido a Supabase Storage.`);
+      } catch (e) {
+        setError(
+          `No se pudo subir el adjunto: ${e instanceof Error ? e.message : "error desconocido"}`
+        );
+      } finally {
+        setSubiendo(false);
+      }
       return;
     }
     const adjunto: AdjuntoBot = {
@@ -52,32 +80,49 @@ function EditorBot({
       tipo: validacion.limite.tipo,
       mime: archivo.type,
       tamano: archivo.size,
-      url: panel.modoReal ? "" : URL.createObjectURL(archivo),
+      url: URL.createObjectURL(archivo),
       caption: "",
       orden: bot.adjuntos.length,
     };
     setBot((b) => ({ ...b, adjuntos: [...b.adjuntos, adjunto] }));
     setError(
-      panel.modoReal
-        ? "Adjunto registrado. Al guardar, en modo real debe subirse al bucket «bot-adjuntos» de Supabase Storage para obtener su URL pública (ver README)."
-        : "Adjunto agregado en modo demostración: se guarda su ficha local y se muestra en el simulador; no se envía nada real."
+      "Adjunto agregado en modo demostración: se guarda su ficha local y se muestra en el simulador; no se envía nada real."
     );
   };
 
+  const quitarAdjunto = async (adjunto: AdjuntoBot) => {
+    setBot((b) => ({ ...b, adjuntos: b.adjuntos.filter((x) => x.id !== adjunto.id) }));
+    if (panel.modoReal) {
+      try {
+        await panel.eliminarAdjuntoArchivo(adjunto);
+      } catch (e) {
+        setError(
+          `El adjunto se quitó de la lista, pero no se pudo borrar el archivo de Storage: ${e instanceof Error ? e.message : "error"}`
+        );
+      }
+    }
+  };
+
   const guardar = async () => {
+    const disparadores = textoDisparadores
+      .split("\n")
+      .map((x) => x.trim())
+      .filter(Boolean);
     if (!bot.nombre.trim()) return setError("Ponle un nombre interno al auto-bot.");
     if (!bot.plantilla.trim()) return setError("La plantilla del mensaje no puede quedar vacía.");
-    if (bot.tipo === "palabra_clave" && bot.disparadores.filter(Boolean).length === 0)
+    if (bot.tipo === "palabra_clave" && disparadores.length === 0)
       return setError("Agrega al menos una palabra o frase disparadora.");
-    await panel.guardarBot(bot);
-    onAviso(`Auto-bot «${bot.nombre}» guardado.`);
-    onCerrar();
+    try {
+      await panel.guardarBot({ ...bot, disparadores });
+      onAviso(`Auto-bot «${bot.nombre}» guardado.`);
+      onCerrar();
+    } catch (e) {
+      setError(`No se pudo guardar: ${e instanceof Error ? e.message : "error desconocido"}`);
+    }
   };
 
   return (
-    <div className="fixed inset-0 z-40 overflow-y-auto bg-black/50 p-3">
-      <div className="mx-auto my-4 w-full max-w-xl rounded-3xl bg-white p-5 shadow-xl dark:bg-slate-800">
-        <h3 className="text-lg font-bold">{bot.esBase ? "Editar plantilla base" : "Auto-bot"}</h3>
+    <ModalFormulario titulo={bot.esBase ? "Editar plantilla base" : "Auto-bot"} onCerrar={onCerrar}>
         <div className="mt-4 grid gap-3">
           <Campo etiqueta="Nombre interno">
             <input className={claseInput} value={bot.nombre} onChange={(e) => set("nombre", e.target.value)} />
@@ -124,8 +169,8 @@ function EditorBot({
               <textarea
                 className={claseInput}
                 rows={3}
-                value={bot.disparadores.join("\n")}
-                onChange={(e) => set("disparadores", e.target.value.split("\n").map((x) => x.trim()).filter(Boolean))}
+                value={textoDisparadores}
+                onChange={(e) => setTextoDisparadores(e.target.value)}
                 placeholder={"catálogo\nurnas\nmodelos"}
               />
             </Campo>
@@ -210,19 +255,25 @@ function EditorBot({
                 />
                 <button
                   type="button"
-                  onClick={() => set("adjuntos", bot.adjuntos.filter((x) => x.id !== a.id))}
-                  className="mt-2 text-sm font-semibold text-red-600"
+                  onClick={() => void quitarAdjunto(a)}
+                  className="mt-2 flex items-center gap-1 text-sm font-semibold text-red-600"
                 >
-                  Quitar adjunto
+                  <X className="h-4 w-4" aria-hidden /> Quitar adjunto
                 </button>
               </div>
             ))}
             <button
               type="button"
+              disabled={subiendo}
               onClick={() => inputAdjunto.current?.click()}
-              className="mt-3 min-h-12 w-full rounded-2xl border-2 border-dashed border-emerald-400 px-4 py-3 font-bold text-emerald-700 dark:text-emerald-300"
+              className="mt-3 flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-emerald-400 px-4 py-3 font-bold text-emerald-700 disabled:opacity-60 dark:text-emerald-300"
             >
-              + Adjuntar archivo (PDF, video, imagen o audio)
+              <Paperclip className="h-5 w-5" aria-hidden />
+              {subiendo
+                ? "Subiendo archivo…"
+                : panel.modoReal
+                  ? "Adjuntar archivo (se sube a Supabase Storage)"
+                  : "Adjuntar archivo (PDF, video, imagen o audio)"}
             </button>
             <input
               ref={inputAdjunto}
@@ -231,7 +282,7 @@ function EditorBot({
               className="hidden"
               onChange={(e) => {
                 const a = e.target.files?.[0];
-                if (a) agregarAdjunto(a);
+                if (a) void agregarAdjunto(a);
                 e.target.value = "";
               }}
             />
@@ -263,8 +314,7 @@ function EditorBot({
             </button>
           </div>
         </div>
-      </div>
-    </div>
+    </ModalFormulario>
   );
 }
 
@@ -424,11 +474,11 @@ export default function AutoBotTab({ panel }: { panel: Panel }) {
     <section className="space-y-4">
       <button
         onClick={() => setEditando(nuevoBot())}
-        className="min-h-14 w-full rounded-2xl bg-emerald-500 px-5 py-3 text-base font-bold text-white shadow-sm active:bg-emerald-600"
+        className="flex min-h-14 w-full items-center justify-center gap-2 rounded-2xl bg-emerald-500 px-5 py-3 text-base font-bold text-white shadow-sm active:bg-emerald-600"
       >
-        + Nuevo Auto-Bot
+        <Plus className="h-5 w-5" aria-hidden /> Nuevo Auto-Bot
       </button>
-      {aviso && <Aviso texto={aviso} />}
+      {aviso.texto && <Aviso tipo={aviso.tipo} texto={aviso.texto} />}
 
       <div className="space-y-3">
         {bots.map((bot) => (
@@ -451,7 +501,16 @@ export default function AutoBotTab({ panel }: { panel: Panel }) {
               <Interruptor
                 activo={bot.activo}
                 etiqueta={`Activar ${bot.nombre}`}
-                onCambiar={(v) => panel.guardarBot({ ...bot, activo: v })}
+                onCambiar={(v) =>
+                  panel
+                    .guardarBot({ ...bot, activo: v })
+                    .catch((e) =>
+                      mostrarAviso(
+                        `No se pudo cambiar el estado: ${e instanceof Error ? e.message : "error"}`,
+                        "error"
+                      )
+                    )
+                }
               />
             </div>
             <p className="mt-2 line-clamp-3 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
@@ -465,31 +524,40 @@ export default function AutoBotTab({ panel }: { panel: Panel }) {
             <div className="mt-3 flex flex-wrap gap-2">
               <button
                 onClick={() => setEditando(bot)}
-                className="min-h-12 flex-1 rounded-2xl bg-emerald-500 px-4 py-2 font-bold text-white active:bg-emerald-600"
+                className="flex min-h-12 flex-1 items-center justify-center gap-1 rounded-2xl bg-emerald-500 px-4 py-2 font-bold text-white active:bg-emerald-600"
               >
-                Editar
+                <Pencil className="h-4 w-4" aria-hidden /> Editar
               </button>
               <button
                 onClick={async () => {
-                  await panel.guardarBot({
-                    ...structuredClone(bot),
-                    id: uid(),
-                    nombre: bot.nombre + " (copia)",
-                    esBase: false,
-                    plantillaOriginal: "",
-                  });
-                  mostrarAviso(`Auto-bot «${bot.nombre}» duplicado.`);
+                  try {
+                    await panel.guardarBot({
+                      ...structuredClone(bot),
+                      id: uid(),
+                      nombre: bot.nombre + " (copia)",
+                      // La copia no comparte archivos de Storage con el original.
+                      adjuntos: bot.adjuntos.map((a) => ({ ...a, id: uid(), storagePath: "" })),
+                      esBase: false,
+                      plantillaOriginal: "",
+                    });
+                    mostrarAviso(`Auto-bot «${bot.nombre}» duplicado.`);
+                  } catch (e) {
+                    mostrarAviso(
+                      `No se pudo duplicar: ${e instanceof Error ? e.message : "error"}`,
+                      "error"
+                    );
+                  }
                 }}
-                className="min-h-12 rounded-2xl border border-slate-300 px-4 py-2 font-semibold dark:border-slate-600"
+                className="flex min-h-12 items-center gap-1 rounded-2xl border border-slate-300 px-4 py-2 font-semibold dark:border-slate-600"
               >
-                Duplicar
+                <Copy className="h-4 w-4" aria-hidden /> Duplicar
               </button>
               {!bot.esBase && (
                 <button
                   onClick={() => setEliminar(bot)}
-                  className="min-h-12 rounded-2xl border border-red-300 px-4 py-2 font-semibold text-red-600 dark:border-red-800"
+                  className="flex min-h-12 items-center gap-1 rounded-2xl border border-red-300 px-4 py-2 font-semibold text-red-600 dark:border-red-800"
                 >
-                  Eliminar
+                  <Trash2 className="h-4 w-4" aria-hidden /> Eliminar
                 </button>
               )}
             </div>
@@ -512,11 +580,20 @@ export default function AutoBotTab({ panel }: { panel: Panel }) {
         titulo="Eliminar auto-bot"
         mensaje={`Se eliminará «${eliminar?.nombre}» y dejará de responder. Esta acción no se puede deshacer.`}
         textoConfirmar="Sí, eliminar"
+        peligro
         onCancelar={() => setEliminar(null)}
         onConfirmar={async () => {
-          if (eliminar) await panel.eliminarBot(eliminar.id);
-          setEliminar(null);
-          mostrarAviso("Auto-bot eliminado.");
+          try {
+            if (eliminar) await panel.eliminarBot(eliminar.id);
+            mostrarAviso("Auto-bot eliminado.", "info");
+          } catch (e) {
+            mostrarAviso(
+              `No se pudo eliminar: ${e instanceof Error ? e.message : "error"}`,
+              "error"
+            );
+          } finally {
+            setEliminar(null);
+          }
         }}
       />
     </section>

@@ -7,6 +7,7 @@ import { estadoAnterior, siguientePaso } from "./flujo";
 import { renderizarPlantilla } from "./plantillas";
 import { autoBotsSemilla, eventosSemilla, logSemilla, pedidosSemilla } from "./seed";
 import type {
+  AdjuntoBot,
   AutoBot,
   ConfigWhatsApp,
   MensajeLog,
@@ -15,11 +16,14 @@ import type {
 } from "./types";
 
 // Capa de datos del panel.
-// - Modo demostración (sin NEXT_PUBLIC_SUPABASE_URL): todo vive en
-//   localStorage con datos semilla; los mensajes de WhatsApp se registran
-//   en el log y no se envía nada real.
-// - Modo real: la fuente de verdad es Supabase vía rutas API del servidor
-//   (service role) y los mensajes salen por WhatsApp Cloud API.
+// - Modo demostración (sin Supabase en el servidor): todo vive en
+//   localStorage con datos semilla; los mensajes se registran en el log y
+//   no se envía nada real. Nunca se guarda ningún token en localStorage.
+// - Modo real: la fuente de verdad es Supabase vía rutas API autenticadas
+//   (sesión del trabajador) y los mensajes salen por WhatsApp Cloud API.
+//   Si la carga real falla, se muestra el error con «Reintentar» y NUNCA
+//   se cae en silencio a datos semilla. Polling suave cada 30 s para que
+//   los pedidos entrantes aparezcan sin recargar.
 
 export interface DatosPanel {
   pedidos: Pedido[];
@@ -29,8 +33,13 @@ export interface DatosPanel {
   config: ConfigWhatsApp;
 }
 
+export interface ResultadoAvance {
+  mensaje: string;
+  aviso: string;
+  tipo: "ok" | "error" | "info";
+}
+
 const CLAVE_DEMO = "nextli-panel-demo-v1";
-export const MODO_REAL = Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL);
 
 function datosSemilla(): DatosPanel {
   return {
@@ -38,12 +47,7 @@ function datosSemilla(): DatosPanel {
     eventos: eventosSemilla(),
     bots: autoBotsSemilla(),
     log: logSemilla(),
-    config: {
-      phoneNumberId: "",
-      wabaId: "",
-      accessToken: "",
-      verifyToken: "nextli-" + generarCodigoNXT().slice(4).toLowerCase(),
-    },
+    config: { phoneNumberId: "", wabaId: "", verifyToken: "" },
   };
 }
 
@@ -51,15 +55,31 @@ function uid(): string {
   return Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 }
 
-export function usePanel() {
+async function leerErrorApi(r: Response): Promise<string> {
+  const j = (await r.json().catch(() => ({}))) as { error?: string };
+  return j.error || `Error del servidor (HTTP ${r.status}).`;
+}
+
+export function usePanel(modoReal: boolean) {
   const [datos, setDatos] = useState<DatosPanel | null>(null);
   const [cargando, setCargando] = useState(true);
+  const [error, setError] = useState("");
   const datosRef = useRef<DatosPanel | null>(null);
   datosRef.current = datos;
 
   const guardarDemo = useCallback((d: DatosPanel) => {
     try {
-      localStorage.setItem(CLAVE_DEMO, JSON.stringify(d));
+      // Jamás persistir tokens: la config demo solo lleva IDs y el Verify
+      // Token real nunca baja al navegador en demo (va vacío).
+      const limpio: DatosPanel = {
+        ...d,
+        config: {
+          phoneNumberId: d.config.phoneNumberId || "",
+          wabaId: d.config.wabaId || "",
+          verifyToken: "",
+        },
+      };
+      localStorage.setItem(CLAVE_DEMO, JSON.stringify(limpio));
     } catch {
       /* almacenamiento no disponible */
     }
@@ -67,57 +87,95 @@ export function usePanel() {
 
   const cargarReal = useCallback(async () => {
     const r = await fetch("/api/pedidos", { cache: "no-store" });
-    if (!r.ok) throw new Error("No se pudieron cargar los datos");
+    if (!r.ok) throw new Error(await leerErrorApi(r));
     const j = (await r.json()) as DatosPanel;
     setDatos(j);
+    setError("");
   }, []);
 
-  useEffect(() => {
-    (async () => {
-      try {
-        if (MODO_REAL) {
-          await cargarReal();
+  const cargar = useCallback(async () => {
+    setCargando(true);
+    try {
+      if (modoReal) {
+        await cargarReal();
+      } else {
+        const guardado = localStorage.getItem(CLAVE_DEMO);
+        if (guardado) {
+          const parsed = JSON.parse(guardado) as DatosPanel;
+          // Limpia cualquier token que versiones anteriores hayan guardado.
+          parsed.config = {
+            phoneNumberId: parsed.config?.phoneNumberId || "",
+            wabaId: parsed.config?.wabaId || "",
+            verifyToken: "",
+          };
+          setDatos(parsed);
+          guardarDemo(parsed);
         } else {
-          const guardado = localStorage.getItem(CLAVE_DEMO);
-          if (guardado) {
-            setDatos(JSON.parse(guardado) as DatosPanel);
-          } else {
-            const semilla = datosSemilla();
-            setDatos(semilla);
-            guardarDemo(semilla);
-          }
+          const semilla = datosSemilla();
+          setDatos(semilla);
+          guardarDemo(semilla);
         }
-      } catch {
+        setError("");
+      }
+    } catch (e) {
+      // Error honesto: en real NO se sustituye por datos semilla.
+      setError(
+        e instanceof Error
+          ? e.message
+          : "No se pudieron cargar los datos del panel."
+      );
+      if (!modoReal) {
         const semilla = datosSemilla();
         setDatos(semilla);
-        if (!MODO_REAL) guardarDemo(semilla);
-      } finally {
-        setCargando(false);
+        guardarDemo(semilla);
       }
-    })();
-  }, [cargarReal, guardarDemo]);
+    } finally {
+      setCargando(false);
+    }
+  }, [modoReal, cargarReal, guardarDemo]);
+
+  useEffect(() => {
+    void cargar();
+  }, [cargar]);
+
+  // Polling suave en modo real (con sesión ya validada por la pantalla).
+  useEffect(() => {
+    if (!modoReal) return;
+    const intervalo = window.setInterval(() => {
+      cargarReal().catch((e) => {
+        setError(
+          (e instanceof Error ? e.message : "Error al actualizar") +
+            " Se muestran los últimos datos cargados."
+        );
+      });
+    }, 30_000);
+    return () => window.clearInterval(intervalo);
+  }, [modoReal, cargarReal]);
 
   const actualizar = useCallback(
     (fn: (d: DatosPanel) => DatosPanel) => {
       setDatos((prev) => {
         if (!prev) return prev;
         const nuevo = fn(structuredClone(prev));
-        if (!MODO_REAL) guardarDemo(nuevo);
+        if (!modoReal) guardarDemo(nuevo);
         return nuevo;
       });
     },
-    [guardarDemo]
+    [modoReal, guardarDemo]
   );
 
+  /** POST autenticado; lanza con el mensaje del servidor si falla. */
   const api = useCallback(
-    async (ruta: string, cuerpo: unknown) => {
-      if (!MODO_REAL) return;
-      await fetch(ruta, {
+    async (ruta: string, cuerpo: unknown): Promise<Record<string, unknown>> => {
+      const r = await fetch(ruta, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(cuerpo),
-      }).catch(() => undefined);
-      await cargarReal().catch(() => undefined);
+      });
+      if (!r.ok) throw new Error(await leerErrorApi(r));
+      const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+      await cargarReal();
+      return j;
     },
     [cargarReal]
   );
@@ -133,23 +191,59 @@ export function usePanel() {
     [actualizar]
   );
 
-  /** Avanza el pedido al siguiente estado y envía/registra el mensaje. */
+  /** Avanza el pedido y reporta con honestidad qué pasó con el WhatsApp. */
   const avanzarPedido = useCallback(
-    async (pedidoId: string): Promise<string> => {
+    async (pedidoId: string): Promise<ResultadoAvance> => {
       const d = datosRef.current;
-      if (!d) return "";
-      const pedido = d.pedidos.find((p) => p.id === pedidoId);
-      if (!pedido) return "";
+      const pedido = d?.pedidos.find((p) => p.id === pedidoId);
+      if (!d || !pedido) return { mensaje: "", aviso: "", tipo: "info" };
       const paso = siguientePaso(pedido);
-      if (!paso) return "";
+      if (!paso) return { mensaje: "", aviso: "", tipo: "info" };
       const bot = botDeEtapa(d.bots, paso.estadoDestino, pedido.servicio === "Cremación comunitaria");
       const mensaje = bot
         ? renderizarPlantilla(bot.plantilla, pedido)
         : `Actualización de tu pedido ${pedido.codigo}.`;
-      if (MODO_REAL) {
-        await api("/api/pedidos", { accion: "avanzar", id: pedidoId, mensaje });
-        return mensaje;
+
+      if (modoReal) {
+        const j = await api("/api/pedidos", { accion: "avanzar", id: pedidoId, mensaje });
+        const envio = String(j.envio || "");
+        const envioError = String(j.envioError || "");
+        if (envio === "enviado") {
+          return {
+            mensaje,
+            tipo: "ok",
+            aviso: `Mensaje enviado por WhatsApp a ${pedido.tutor || "el tutor"}: «${mensaje}»`,
+          };
+        }
+        if (envio === "pausado") {
+          return {
+            mensaje,
+            tipo: "info",
+            aviso: `Estado actualizado, pero el bot está pausado en este chat: no se envió el mensaje a ${pedido.tutor || "el tutor"}.`,
+          };
+        }
+        if (envio === "sin_telefono") {
+          return {
+            mensaje,
+            tipo: "info",
+            aviso: "Estado actualizado, pero el pedido no tiene teléfono: no se envió ningún mensaje.",
+          };
+        }
+        if (envio === "demo") {
+          return {
+            mensaje,
+            tipo: "info",
+            aviso:
+              "Estado actualizado. WhatsApp aún no está configurado en el servidor, así que el mensaje quedó registrado pero no se envió.",
+          };
+        }
+        return {
+          mensaje,
+          tipo: "error",
+          aviso: `Estado actualizado, pero Meta rechazó el envío: ${envioError || "error desconocido"}. Revisa la pestaña Conexión.`,
+        };
       }
+
       actualizar((prev) => {
         const p = prev.pedidos.find((x) => x.id === pedidoId);
         if (!p) return prev;
@@ -168,27 +262,36 @@ export function usePanel() {
           direccion: "saliente",
           telefono: p.telefono,
           codigo: p.codigo,
-          texto: (p.botPausado ? "[Bot pausado en este chat: no se envió] " : "[Demo] ") + mensaje,
+          texto: (p.botPausado ? "[Bot pausado en este chat: no se envió] " : "[Demo: no se envió nada real] ") + mensaje,
           creadoEn: new Date().toISOString(),
         });
         return prev;
       });
-      return mensaje;
+      return {
+        mensaje,
+        tipo: "info",
+        aviso: pedido.botPausado
+          ? `Bot pausado en este chat: no se envió el mensaje (modo demostración). «${mensaje}»`
+          : `Mensaje registrado en modo demostración, no se envió nada real: «${mensaje}»`,
+      };
     },
-    [actualizar, api]
+    [modoReal, actualizar, api]
   );
 
   const deshacerPedido = useCallback(
     async (pedidoId: string) => {
-      if (MODO_REAL) {
+      if (modoReal) {
         await api("/api/pedidos", { accion: "deshacer", id: pedidoId });
         return;
       }
       actualizar((d) => {
         const p = d.pedidos.find((x) => x.id === pedidoId);
         if (!p) return d;
-        const anterior = estadoAnterior(p.estado);
+        const anterior = estadoAnterior(p.estado, p.servicio);
         if (!anterior) return d;
+        // Borra el evento del paso deshecho (fechas por paso coherentes).
+        const i = d.eventos.findIndex((e) => e.pedidoId === pedidoId && e.estado === p.estado);
+        if (i >= 0) d.eventos.splice(i, 1);
         p.estado = anterior;
         p.actualizadoEn = new Date().toISOString();
         d.log.unshift({
@@ -202,7 +305,62 @@ export function usePanel() {
         return d;
       });
     },
-    [actualizar, api]
+    [modoReal, actualizar, api]
+  );
+
+  /** Pausa/reactiva el bot en un chat. Reactivar limpia requiereHumano. */
+  const pausarChat = useCallback(
+    async (pedidoId: string, pausado: boolean) => {
+      if (modoReal) {
+        await api("/api/pedidos", { accion: "pausar", id: pedidoId, pausado });
+        return;
+      }
+      actualizar((d) => {
+        const p = d.pedidos.find((x) => x.id === pedidoId);
+        if (!p) return d;
+        p.botPausado = pausado;
+        if (!pausado) p.requiereHumano = false;
+        p.actualizadoEn = new Date().toISOString();
+        d.log.unshift({
+          id: uid(),
+          direccion: "sistema",
+          telefono: p.telefono,
+          codigo: p.codigo,
+          texto: pausado
+            ? `Bot pausado manualmente en el chat de ${p.codigo} (demo).`
+            : `Bot reactivado en el chat de ${p.codigo}; se limpió «Requiere acompañamiento humano» (demo).`,
+          creadoEn: new Date().toISOString(),
+        });
+        return d;
+      });
+    },
+    [modoReal, actualizar, api]
+  );
+
+  const descartarPedido = useCallback(
+    async (pedidoId: string) => {
+      if (modoReal) {
+        await api("/api/pedidos", { accion: "descartar", id: pedidoId });
+        return;
+      }
+      actualizar((d) => {
+        const p = d.pedidos.find((x) => x.id === pedidoId);
+        d.pedidos = d.pedidos.filter((x) => x.id !== pedidoId);
+        d.eventos = d.eventos.filter((e) => e.pedidoId !== pedidoId);
+        if (p) {
+          d.log.unshift({
+            id: uid(),
+            direccion: "sistema",
+            telefono: p.telefono,
+            codigo: p.codigo,
+            texto: `Registro ${p.codigo} descartado desde «Por confirmar» (demo).`,
+            creadoEn: new Date().toISOString(),
+          });
+        }
+        return d;
+      });
+    },
+    [modoReal, actualizar, api]
   );
 
   const crearPedido = useCallback(
@@ -237,9 +395,9 @@ export function usePanel() {
         botPausado: false,
         requiereHumano: false,
       };
-      if (MODO_REAL) {
-        await api("/api/pedidos", { accion: "crear", pedido });
-        return pedido;
+      if (modoReal) {
+        const j = await api("/api/pedidos", { accion: "crear", pedido });
+        return (j.pedido as Pedido) || pedido;
       }
       actualizar((d) => {
         d.pedidos.unshift(pedido);
@@ -247,12 +405,12 @@ export function usePanel() {
       });
       return pedido;
     },
-    [actualizar, api]
+    [modoReal, actualizar, api]
   );
 
   const actualizarPedido = useCallback(
     async (pedidoId: string, cambios: Partial<Pedido>) => {
-      if (MODO_REAL) {
+      if (modoReal) {
         await api("/api/pedidos", { accion: "actualizar", id: pedidoId, cambios });
         return;
       }
@@ -262,12 +420,12 @@ export function usePanel() {
         return d;
       });
     },
-    [actualizar, api]
+    [modoReal, actualizar, api]
   );
 
   const guardarBot = useCallback(
     async (bot: AutoBot) => {
-      if (MODO_REAL) {
+      if (modoReal) {
         await api("/api/plantillas", { accion: "guardar", bot });
         return;
       }
@@ -278,12 +436,12 @@ export function usePanel() {
         return d;
       });
     },
-    [actualizar, api]
+    [modoReal, actualizar, api]
   );
 
   const eliminarBot = useCallback(
     async (botId: string) => {
-      if (MODO_REAL) {
+      if (modoReal) {
         await api("/api/plantillas", { accion: "eliminar", id: botId });
         return;
       }
@@ -292,17 +450,66 @@ export function usePanel() {
         return d;
       });
     },
-    [actualizar, api]
+    [modoReal, actualizar, api]
   );
 
+  /** Sube un adjunto real a Supabase Storage vía API autenticada. */
+  const subirAdjunto = useCallback(
+    async (archivo: File, botId: string): Promise<AdjuntoBot> => {
+      const form = new FormData();
+      form.append("archivo", archivo);
+      form.append("botId", botId);
+      const r = await fetch("/api/adjuntos", { method: "POST", body: form });
+      if (!r.ok) throw new Error(await leerErrorApi(r));
+      const j = (await r.json()) as { adjunto: AdjuntoBot };
+      return j.adjunto;
+    },
+    []
+  );
+
+  /** Borra el archivo de un adjunto del bucket (al quitarlo en el editor). */
+  const eliminarAdjuntoArchivo = useCallback(
+    async (adjunto: AdjuntoBot) => {
+      if (!modoReal || (!adjunto.storagePath && !adjunto.url)) return;
+      const r = await fetch("/api/adjuntos", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          accion: "eliminar",
+          storagePath: adjunto.storagePath || "",
+          url: adjunto.url || "",
+        }),
+      });
+      if (!r.ok) throw new Error(await leerErrorApi(r));
+    },
+    [modoReal]
+  );
+
+  /**
+   * Guarda Phone Number ID y WABA ID. En real van a config_whatsapp vía
+   * API autenticada; en demo solo a este dispositivo. El Access Token, el
+   * App Secret y el Verify Token viven en variables de Vercel, nunca aquí.
+   */
   const guardarConfig = useCallback(
-    (config: ConfigWhatsApp) => {
+    async (config: ConfigWhatsApp) => {
+      if (modoReal) {
+        await api("/api/conexion", {
+          accion: "guardar",
+          phoneNumberId: config.phoneNumberId,
+          wabaId: config.wabaId,
+        });
+        return;
+      }
       actualizar((d) => {
-        d.config = config;
+        d.config = {
+          phoneNumberId: config.phoneNumberId,
+          wabaId: config.wabaId,
+          verifyToken: "",
+        };
         return d;
       });
     },
-    [actualizar]
+    [modoReal, actualizar, api]
   );
 
   const restablecerDemo = useCallback(() => {
@@ -314,13 +521,19 @@ export function usePanel() {
   return {
     datos,
     cargando,
-    modoReal: MODO_REAL,
+    error,
+    reintentar: cargar,
+    modoReal,
     avanzarPedido,
     deshacerPedido,
+    pausarChat,
+    descartarPedido,
     crearPedido,
     actualizarPedido,
     guardarBot,
     eliminarBot,
+    subirAdjunto,
+    eliminarAdjuntoArchivo,
     guardarConfig,
     agregarLog,
     restablecerDemo,

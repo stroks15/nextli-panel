@@ -122,10 +122,12 @@ export async function subirMedioWhatsApp(
   }
 }
 
-/** Valida la firma X-Hub-Signature-256 con el App Secret de Meta. */
+/** Valida la firma X-Hub-Signature-256 con el App Secret de Meta.
+ *  Fail-closed: sin WHATSAPP_APP_SECRET devuelve false; el webhook decide
+ *  si está en demo (sin datos reales) o rechaza con 403 en modo real. */
 export function firmaValida(cuerpoCrudo: string, firma: string | null): boolean {
   const secret = process.env.WHATSAPP_APP_SECRET || "";
-  if (!secret) return true; // modo demo / aún sin configurar: no bloquear
+  if (!secret) return false;
   if (!firma) return false;
   const esperado =
     "sha256=" + crypto.createHmac("sha256", secret).update(cuerpoCrudo, "utf8").digest("hex");

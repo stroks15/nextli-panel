@@ -81,6 +81,84 @@ export function autoBotsBase(): AutoBot[] {
   }));
 }
 
+// Auto-bots de palabras clave semilla: el panel no nace vacío. Son editables
+// y se pueden pausar o eliminar desde la pestaña Auto-Bot. La misma semilla
+// va en SQL (0001 y 0002, idempotente) y el servidor la inserta si la tabla
+// está vacía al primer arranque real.
+export const BOTS_PALABRA_CLAVE_SEMILLA: {
+  id: string;
+  nombre: string;
+  disparadores: string[];
+  prioridad: number;
+  cooldownMinutos: number;
+  plantilla: string;
+}[] = [
+  {
+    id: "semilla-catalogo",
+    nombre: "Catálogo de urnas",
+    disparadores: ["catálogo", "catalogo", "urnas", "modelos de urna"],
+    prioridad: 20,
+    cooldownMinutos: 60,
+    plantilla:
+      "Hola, {tutor}. Con gusto te compartimos nuestro catálogo de urnas para que puedas verlas con calma, sin prisa y sin compromiso. Si alguna te hace sentir que honra la memoria de tu compañero, cuéntanos y te acompañamos en el siguiente paso.",
+  },
+  {
+    id: "semilla-precios",
+    nombre: "Precios y servicios",
+    disparadores: ["precio", "precios", "cuesta", "costo", "cotización", "cotizacion"],
+    prioridad: 30,
+    cooldownMinutos: 30,
+    plantilla:
+      "Hola. Sabemos que buscar esta información suele llegar en un momento difícil, así que te la compartimos con claridad: la cremación individual es desde $1,750 MXN y la cremación comunitaria de $800 a $1,100 MXN con certificado digital. También contamos con eutanasia asistida con médicos veterinarios. Si quieres, cuéntanos el peso aproximado de tu compañero y te orientamos sin compromiso.",
+  },
+  {
+    id: "semilla-eutanasia",
+    nombre: "Eutanasia asistida",
+    disparadores: ["eutanasia", "dormir", "descanso asistido"],
+    prioridad: 25,
+    cooldownMinutos: 60,
+    plantilla:
+      "Hola. La eutanasia asistida la realizan médicos veterinarios con un trato sereno y respetuoso, pensando primero en que tu compañero no sufra y en que tú puedas despedirte a tu ritmo. Si deseas, una persona de nuestro equipo puede platicarlo contigo con calma y sin compromiso.",
+  },
+  {
+    id: "semilla-ubicacion",
+    nombre: "Ubicación y cobertura",
+    disparadores: ["ubicación", "ubicacion", "dónde están", "donde estan", "cobertura", "zona", "a domicilio", "recolección a domicilio"],
+    prioridad: 35,
+    cooldownMinutos: 60,
+    plantilla:
+      "Hola. Para no hacerte salir en un momento tan sensible, nuestro equipo puede recoger a tu compañero en tu domicilio y, en la cremación individual, entregártelo de regreso con sus recuerdos. Cuéntanos tu colonia o código postal y una persona de nuestro equipo te confirma la cobertura y los tiempos con calma.",
+  },
+  {
+    id: "semilla-faq",
+    nombre: "Preguntas frecuentes",
+    disparadores: ["cómo funciona", "como funciona", "qué incluye", "que incluye", "horario", "horarios", "cuánto tarda", "cuanto tarda"],
+    prioridad: 40,
+    cooldownMinutos: 60,
+    plantilla:
+      "Hola. Te acompañamos paso a paso: confirmamos tu pedido, recogemos a tu compañero con discreción, cuidamos su proceso de despedida con respeto y te avisamos en cada etapa por este mismo chat. Si escribes tu número de pedido (formato NXT-XXXX-XXXX) te compartimos su estado al momento. Para tiempos y detalles de tu caso, una persona de nuestro equipo te ayuda enseguida.",
+  },
+];
+
+export function autoBotsPalabraClaveSemilla(): AutoBot[] {
+  return BOTS_PALABRA_CLAVE_SEMILLA.map((b) => ({
+    id: b.id,
+    nombre: b.nombre,
+    tipo: "palabra_clave" as const,
+    etapa: "" as const,
+    disparadores: b.disparadores,
+    coincidencia: "contiene" as const,
+    prioridad: b.prioridad,
+    cooldownMinutos: b.cooldownMinutos,
+    activo: true,
+    plantilla: b.plantilla,
+    plantillaOriginal: b.plantilla,
+    mensajePrimero: true,
+    adjuntos: [],
+    esBase: false,
+  }));
+}
+
 export function renderizarPlantilla(plantilla: string, pedido: Partial<Pedido>): string {
   const ahora = new Date();
   const hora = ahora.toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" });

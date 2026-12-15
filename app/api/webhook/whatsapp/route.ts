@@ -8,7 +8,9 @@ import {
   parsearMensajeConfigurador,
 } from "@/lib/parser";
 import { textoEstadoParaCliente } from "@/lib/plantillas";
+import { modoRealServidor } from "@/lib/auth";
 import { supabaseServidor } from "@/lib/supabase-server";
+import { telefonoCanonico } from "@/lib/telefono";
 import {
   enviarMedioWhatsApp,
   enviarTextoWhatsApp,
@@ -20,9 +22,11 @@ export const dynamic = "force-dynamic";
 
 // ---------------------------------------------------------------------------
 // Webhook de WhatsApp Cloud API (Meta).
-//  GET  : verificación (hub.challenge) con el Verify Token.
-//  POST : mensajes entrantes. Valida firma X-Hub-Signature-256 si hay
-//         WHATSAPP_APP_SECRET. Clasifica cada mensaje:
+//  GET  : verificación (hub.challenge) con el Verify Token de la variable
+//         WHATSAPP_VERIFY_TOKEN (sin valor por defecto: si falta, falla).
+//  POST : mensajes entrantes. En modo real exige WHATSAPP_APP_SECRET y
+//         valida la firma X-Hub-Signature-256 (fail-closed: sin secreto,
+//         403). Clasifica cada mensaje:
 //         - Pedido del configurador -> registro en «Por confirmar»
 //           (nunca activo sin confirmación oficial).
 //         - Consulta con código NXT -> responde estado, sin crear pedido.
@@ -42,8 +46,8 @@ export async function GET(req: Request) {
   const mode = url.searchParams.get("hub.mode");
   const token = url.searchParams.get("hub.verify_token");
   const challenge = url.searchParams.get("hub.challenge");
-  const esperado = process.env.WHATSAPP_VERIFY_TOKEN || "nextli-panel-verificacion";
-  if (mode === "subscribe" && token === esperado && challenge) {
+  const esperado = process.env.WHATSAPP_VERIFY_TOKEN || "";
+  if (esperado && mode === "subscribe" && token === esperado && challenge) {
     return new Response(challenge, { status: 200, headers: { "Content-Type": "text/plain" } });
   }
   return NextResponse.json({ error: "Verificación no válida" }, { status: 403 });
@@ -62,12 +66,24 @@ async function buscarPedidoPorCodigo(sb: Sb, codigo: string): Promise<Pedido | n
 }
 
 async function chatPausado(sb: Sb, telefono: string): Promise<boolean> {
+  // La pausa se guarda con teléfono canónico (52 + 10 dígitos) para que
+  // coincida panel <-> webhook aunque Meta entregue 521... y el trabajador
+  // capture 55...
+  const canonico = telefonoCanonico(telefono);
   const { data } = await sb
     .from("chats_pausados")
     .select("telefono")
-    .eq("telefono", telefono)
-    .maybeSingle();
-  return Boolean(data);
+    .in("telefono", [canonico, telefono])
+    .limit(1);
+  if (data && data.length) return true;
+  // Respaldo: algún pedido abierto de este teléfono con el bot pausado.
+  const { data: pedidos } = await sb
+    .from("pedidos")
+    .select("telefono, bot_pausado")
+    .eq("bot_pausado", true)
+    .neq("estado", "finalizado")
+    .limit(100);
+  return (pedidos || []).some((p) => telefonoCanonico(p.telefono) === canonico);
 }
 
 async function procesarEntrante(sb: Sb | null, telefono: string, texto: string) {
@@ -98,12 +114,12 @@ async function procesarEntrante(sb: Sb | null, telefono: string, texto: string) 
     if (pedido && !pedido.botPausado) {
       const respuesta = textoEstadoParaCliente(pedido);
       const r = await enviarTextoWhatsApp(telefono, respuesta);
-      await log(sb, "saliente", telefono, codigo, `[${r.ok ? "enviado" : "demo"}] ${respuesta}`);
+      await log(sb, "saliente", telefono, codigo, `[${r.ok ? "enviado" : r.demo ? "WhatsApp sin configurar: no se envió" : "error de Meta: " + (r.error || "")}] ${respuesta}`);
     } else if (!pedido) {
       const respuesta =
         "Hola. No encontramos un pedido con ese número. Revisa que sea el código completo que te compartimos (formato NXT-XXXX-XXXX) o escríbenos y una persona de nuestro equipo te ayuda con calma.";
       const r = await enviarTextoWhatsApp(telefono, respuesta);
-      await log(sb, "saliente", telefono, codigo, `[${r.ok ? "enviado" : "demo"}] ${respuesta}`);
+      await log(sb, "saliente", telefono, codigo, `[${r.ok ? "enviado" : r.demo ? "WhatsApp sin configurar: no se envió" : "error de Meta: " + (r.error || "")}] ${respuesta}`);
     }
     return;
   }
@@ -111,7 +127,7 @@ async function procesarEntrante(sb: Sb | null, telefono: string, texto: string) 
   if (clasificacion === "emocional") {
     // Pausa el bot en este chat y marca el pedido (si existe) para humano.
     await sb.from("chats_pausados").upsert({
-      telefono,
+      telefono: telefonoCanonico(telefono),
       motivo: "Expresión emocional o pregunta abierta: requiere acompañamiento humano",
     });
     if (codigo) {
@@ -130,10 +146,46 @@ async function procesarEntrante(sb: Sb | null, telefono: string, texto: string) 
     return;
   }
 
-  // Dudas/precios u otros: a la bandeja «Por confirmar» como registro de
-  // consulta (sin crear pedido activo) y auto-bot por palabra clave si aplica.
+  // Dudas/precios: tarjeta atendible en la bandeja «Por confirmar» (sin
+  // crear pedido activo) y auto-bot por palabra clave si aplica. Si ya hay
+  // una consulta abierta reciente del mismo teléfono, no se duplica.
   if (clasificacion === "consulta_precio") {
-    await log(sb, "sistema", telefono, codigo, "Consulta de precios/dudas: queda en Por confirmar, no crea pedido activo.");
+    const canonico = telefonoCanonico(telefono);
+    const { data: abiertas } = await sb
+      .from("pedidos")
+      .select("id, codigo, telefono, notas, creado_en")
+      .eq("estado", "por_confirmar")
+      .eq("origen", "consulta-whatsapp")
+      .order("creado_en", { ascending: false })
+      .limit(50);
+    const reciente = (abiertas || []).find(
+      (p) =>
+        telefonoCanonico(p.telefono) === canonico &&
+        Date.now() - new Date(p.creado_en).getTime() < 24 * 3600_000
+    );
+    if (reciente) {
+      await sb
+        .from("pedidos")
+        .update({ notas: `${reciente.notas || ""}\n— ${texto}`.slice(-1000) })
+        .eq("id", reciente.id);
+      await log(sb, "sistema", telefono, reciente.codigo, "Nueva duda del mismo contacto: se agregó a su tarjeta de consulta en Por confirmar.");
+    } else {
+      const codigoConsulta = generarCodigoNXT();
+      await sb.from("pedidos").insert(
+        pedidoAFila({
+          codigo: codigoConsulta,
+          estado: "por_confirmar",
+          tutor: "",
+          telefono,
+          mascota: "Consulta por WhatsApp",
+          especie: "Perro",
+          servicio: "Cremación individual",
+          notas: `Consulta recibida por WhatsApp: «${texto}»`,
+          origen: "consulta-whatsapp",
+        })
+      );
+      await log(sb, "sistema", telefono, codigoConsulta, "Consulta de precios/dudas registrada como tarjeta en Por confirmar; no crea pedido activo.");
+    }
   }
   const { data: botsFilas } = await sb.from("plantillas_bot").select("*");
   const { data: adjFilas } = await sb.from("bot_adjuntos").select("*");
@@ -157,14 +209,20 @@ async function procesarEntrante(sb: Sb | null, telefono: string, texto: string) 
   const resultado = buscarAutoBot(texto, bots, pedidoRef, ultimoEnvio);
   if (resultado) {
     const { bot, mensaje } = resultado;
+    let r;
     if (!bot.mensajePrimero && bot.adjuntos.length) {
       for (const a of bot.adjuntos) await enviarMedioWhatsApp(telefono, a);
-      await enviarTextoWhatsApp(telefono, mensaje);
+      r = await enviarTextoWhatsApp(telefono, mensaje);
     } else {
-      await enviarTextoWhatsApp(telefono, mensaje);
-      for (const a of bot.adjuntos) await enviarMedioWhatsApp(telefono, a);
+      r = await enviarTextoWhatsApp(telefono, mensaje);
+      if (r.ok) for (const a of bot.adjuntos) await enviarMedioWhatsApp(telefono, a);
     }
-    await log(sb, "saliente", telefono, codigo, `[bot:${bot.id}] ${mensaje}`);
+    const estadoEnvio = r.ok
+      ? "enviado"
+      : r.demo
+        ? "WhatsApp sin configurar: no se envió"
+        : `error de Meta: ${r.error || ""}`;
+    await log(sb, "saliente", telefono, codigo, `[bot:${bot.id}] [${estadoEnvio}] ${mensaje}`);
   }
 }
 
@@ -231,8 +289,17 @@ async function extraerConIA(texto: string): Promise<Partial<Pedido> | null> {
 
 export async function POST(req: Request) {
   const cuerpoCrudo = await req.text();
-  if (!firmaValida(cuerpoCrudo, req.headers.get("x-hub-signature-256"))) {
-    return NextResponse.json({ error: "Firma no válida" }, { status: 401 });
+  if (modoRealServidor()) {
+    // Fail-closed: en modo real, sin App Secret no se acepta ningún POST.
+    if (!process.env.WHATSAPP_APP_SECRET) {
+      return NextResponse.json(
+        { error: "Webhook cerrado: falta WHATSAPP_APP_SECRET en el servidor." },
+        { status: 403 }
+      );
+    }
+    if (!firmaValida(cuerpoCrudo, req.headers.get("x-hub-signature-256"))) {
+      return NextResponse.json({ error: "Firma no válida" }, { status: 401 });
+    }
   }
   let payload: Record<string, unknown> = {};
   try {

@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { EstadoPedido } from "@/lib/types";
 import { etiquetaEstado } from "@/lib/types";
 
-// Piezas de interfaz compartidas: diálogos propios (sin alert del navegador),
-// insignias de estado y campos grandes pensados para celular.
+// Piezas de interfaz compartidas: diálogos propios accesibles (rol dialog,
+// Escape, foco inicial y trampa de Tab sencilla), insignias de estado y
+// campos grandes pensados para celular. Sin alert() del navegador.
 
 export function InsigniaEstado({ estado }: { estado: EstadoPedido }) {
   const colores: Record<EstadoPedido, string> = {
@@ -24,12 +25,57 @@ export function InsigniaEstado({ estado }: { estado: EstadoPedido }) {
   );
 }
 
+/** Comportamiento de diálogo: Escape cierra, foco inicial y Tab contenido. */
+function useDialogoAccesible(abierto: boolean, onCerrar: () => void) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!abierto) return;
+    const previo = document.activeElement as HTMLElement | null;
+    const nodo = ref.current;
+    const enfocables = () =>
+      nodo
+        ? Array.from(
+            nodo.querySelectorAll<HTMLElement>(
+              'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+            )
+          ).filter((el) => !el.hasAttribute("disabled"))
+        : [];
+    const primero = enfocables()[0];
+    (primero || nodo)?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onCerrar();
+      } else if (e.key === "Tab") {
+        const lista = enfocables();
+        if (!lista.length) return;
+        const primeroEl = lista[0];
+        const ultimoEl = lista[lista.length - 1];
+        if (e.shiftKey && document.activeElement === primeroEl) {
+          e.preventDefault();
+          ultimoEl.focus();
+        } else if (!e.shiftKey && document.activeElement === ultimoEl) {
+          e.preventDefault();
+          primeroEl.focus();
+        }
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      previo?.focus?.();
+    };
+  }, [abierto, onCerrar]);
+  return ref;
+}
+
 export function DialogoConfirmacion({
   abierto,
   titulo,
   mensaje,
   textoConfirmar = "Sí, continuar",
   textoCancelar = "Cancelar",
+  peligro = false,
   onConfirmar,
   onCancelar,
 }: {
@@ -38,14 +84,30 @@ export function DialogoConfirmacion({
   mensaje: string;
   textoConfirmar?: string;
   textoCancelar?: string;
+  peligro?: boolean;
   onConfirmar: () => void;
   onCancelar: () => void;
 }) {
+  const ref = useDialogoAccesible(abierto, onCancelar);
+  const idTitulo = useId();
   if (!abierto) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-4 sm:items-center">
-      <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-xl dark:bg-slate-800">
-        <h3 className="text-lg font-bold">{titulo}</h3>
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-4 sm:items-center"
+      onClick={onCancelar}
+    >
+      <div
+        ref={ref}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={idTitulo}
+        tabIndex={-1}
+        className="w-full max-w-md rounded-3xl bg-white p-6 shadow-xl outline-none dark:bg-slate-800"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h3 id={idTitulo} className="text-lg font-bold">
+          {titulo}
+        </h3>
         <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-300">{mensaje}</p>
         <div className="mt-6 grid grid-cols-2 gap-3">
           <button
@@ -56,11 +118,45 @@ export function DialogoConfirmacion({
           </button>
           <button
             onClick={onConfirmar}
-            className="min-h-12 rounded-2xl bg-emerald-500 px-4 py-3 font-semibold text-white active:bg-emerald-600"
+            className={`min-h-12 rounded-2xl px-4 py-3 font-semibold text-white ${
+              peligro ? "bg-red-600 active:bg-red-700" : "bg-emerald-500 active:bg-emerald-600"
+            }`}
           >
             {textoConfirmar}
           </button>
         </div>
+      </div>
+    </div>
+  );
+}
+
+/** Modal de formulario accesible (nuevo pedido, editor de auto-bot). */
+export function ModalFormulario({
+  titulo,
+  onCerrar,
+  children,
+}: {
+  titulo: string;
+  onCerrar: () => void;
+  children: React.ReactNode;
+}) {
+  const ref = useDialogoAccesible(true, onCerrar);
+  const idTitulo = useId();
+  return (
+    <div className="fixed inset-0 z-40 overflow-y-auto bg-black/50 p-3" onClick={onCerrar}>
+      <div
+        ref={ref}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={idTitulo}
+        tabIndex={-1}
+        className="mx-auto my-4 w-full max-w-xl rounded-3xl bg-white p-5 shadow-xl outline-none dark:bg-slate-800"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h3 id={idTitulo} className="text-lg font-bold">
+          {titulo}
+        </h3>
+        {children}
       </div>
     </div>
   );
@@ -74,7 +170,11 @@ export function Aviso({ texto, tipo = "ok" }: { texto: string; tipo?: "ok" | "er
       : tipo === "info"
         ? "bg-sky-50 text-sky-900 border-sky-200 dark:bg-sky-950 dark:text-sky-200 dark:border-sky-800"
         : "bg-emerald-50 text-emerald-900 border-emerald-200 dark:bg-emerald-950 dark:text-emerald-200 dark:border-emerald-800";
-  return <div className={`rounded-2xl border px-4 py-3 text-sm leading-relaxed ${clases}`}>{texto}</div>;
+  return (
+    <div role={tipo === "error" ? "alert" : "status"} className={`rounded-2xl border px-4 py-3 text-sm leading-relaxed ${clases}`}>
+      {texto}
+    </div>
+  );
 }
 
 export const claseInput =
@@ -123,13 +223,19 @@ export function Interruptor({
   );
 }
 
-export function useAvisoTemporal(): [string, (t: string) => void] {
-  const [texto, setTexto] = useState("");
-  const mostrar = (t: string) => {
-    setTexto(t);
-    window.setTimeout(() => setTexto(""), 6000);
+export function useAvisoTemporal(): [
+  { texto: string; tipo: "ok" | "error" | "info" },
+  (t: string, tipo?: "ok" | "error" | "info") => void,
+] {
+  const [aviso, setAviso] = useState<{ texto: string; tipo: "ok" | "error" | "info" }>({
+    texto: "",
+    tipo: "ok",
+  });
+  const mostrar = (t: string, tipo: "ok" | "error" | "info" = "ok") => {
+    setAviso({ texto: t, tipo });
+    window.setTimeout(() => setAviso({ texto: "", tipo: "ok" }), 9000);
   };
-  return [texto, mostrar];
+  return [aviso, mostrar];
 }
 
 export function formatoFechaHora(iso: string): string {

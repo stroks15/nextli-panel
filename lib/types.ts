@@ -73,6 +73,8 @@ export interface AdjuntoBot {
   tamano: number;
   /** URL pública (Supabase Storage) en modo real; vacío en demo. */
   url: string;
+  /** Ruta dentro del bucket bot-adjuntos (para borrar el archivo). */
+  storagePath?: string;
   caption: string;
   orden: number;
 }
@@ -108,7 +110,12 @@ export interface MensajeLog {
 export interface ConfigWhatsApp {
   phoneNumberId: string;
   wabaId: string;
-  accessToken: string;
+  /**
+   * Verify Token que el servidor realmente usa (variable de entorno
+   * WHATSAPP_VERIFY_TOKEN). Solo lo entrega la API con sesión válida;
+   * en demo va vacío porque aún no está configurado en el servidor.
+   * El Access Token y el App Secret NUNCA viajan al navegador.
+   */
   verifyToken: string;
 }
 

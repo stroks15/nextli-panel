@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
+import { FileText, Pause, Play, Plus, Trash2, Undo2 } from "lucide-react";
 import { esCodigoNXTValido, normalizarCodigoNXT } from "@/lib/codigo-nxt";
 import { siguientePaso } from "@/lib/flujo";
 import { leerNotaRemisionPdf } from "@/lib/pdf-nota";
@@ -12,6 +13,7 @@ import {
   Campo,
   DialogoConfirmacion,
   InsigniaEstado,
+  ModalFormulario,
   claseInput,
   formatoDinero,
   formatoFechaHora,
@@ -31,21 +33,42 @@ function TarjetaPedido({
 }: {
   pedido: Pedido;
   panel: Panel;
-  onAviso: (t: string) => void;
+  onAviso: (t: string, tipo?: "ok" | "error" | "info") => void;
 }) {
   const [confirmarDeshacer, setConfirmarDeshacer] = useState(false);
+  const [confirmarAvance, setConfirmarAvance] = useState(false);
+  const [confirmarDescartar, setConfirmarDescartar] = useState(false);
   const [procesando, setProcesando] = useState(false);
   const paso = siguientePaso(pedido);
 
   const avanzar = async () => {
+    setConfirmarAvance(false);
     setProcesando(true);
-    const mensaje = await panel.avanzarPedido(pedido.id);
-    setProcesando(false);
-    onAviso(
-      panel.modoReal
-        ? `Mensaje enviado por WhatsApp a ${pedido.tutor}: «${mensaje}»`
-        : `Mensaje registrado (modo demostración, no se envió nada real): «${mensaje}»`
-    );
+    try {
+      const resultado = await panel.avanzarPedido(pedido.id);
+      if (resultado.aviso) onAviso(resultado.aviso, resultado.tipo);
+    } catch (e) {
+      onAviso(
+        `No se pudo actualizar el pedido: ${e instanceof Error ? e.message : "error desconocido"}`,
+        "error"
+      );
+    } finally {
+      setProcesando(false);
+    }
+  };
+
+  const alternarPausa = async () => {
+    try {
+      await panel.pausarChat(pedido.id, !pedido.botPausado);
+      onAviso(
+        pedido.botPausado
+          ? `Bot reactivado en el chat de ${pedido.codigo}; se limpió «Requiere acompañamiento humano».`
+          : `Bot pausado en el chat de ${pedido.codigo}: no responderá hasta reactivarlo.`,
+        "info"
+      );
+    } catch (e) {
+      onAviso(`No se pudo cambiar la pausa: ${e instanceof Error ? e.message : "error"}`, "error");
+    }
   };
 
   return (
@@ -98,35 +121,77 @@ function TarjetaPedido({
       <div className="mt-4 flex flex-wrap items-center gap-2">
         {paso && (
           <button
-            onClick={avanzar}
+            onClick={() => setConfirmarAvance(true)}
             disabled={procesando}
             className="min-h-14 flex-1 rounded-2xl bg-emerald-500 px-5 py-3 text-base font-bold text-white shadow-sm active:bg-emerald-600 disabled:opacity-60"
           >
-            {procesando ? "Enviando…" : paso.boton}
+            {procesando ? "Procesando…" : paso.boton}
           </button>
         )}
         <button
-          onClick={() =>
-            panel.actualizarPedido(pedido.id, {
-              botPausado: !pedido.botPausado,
-              requiereHumano: pedido.botPausado ? pedido.requiereHumano : false,
-            })
-          }
-          className="min-h-14 rounded-2xl border border-slate-300 px-4 py-3 text-sm font-semibold dark:border-slate-600"
+          onClick={() => void alternarPausa()}
+          className="flex min-h-14 items-center gap-1 rounded-2xl border border-slate-300 px-4 py-3 text-sm font-semibold dark:border-slate-600"
           title="Pausar o reactivar el bot en este chat"
         >
-          {pedido.botPausado ? "▶ Reactivar bot" : "⏸ Pausar bot"}
+          {pedido.botPausado ? (
+            <>
+              <Play className="h-4 w-4" aria-hidden /> Reactivar bot
+            </>
+          ) : (
+            <>
+              <Pause className="h-4 w-4" aria-hidden /> Pausar bot
+            </>
+          )}
         </button>
-        {pedido.estado !== "por_confirmar" && pedido.estado !== "finalizado" && (
+        {pedido.estado !== "por_confirmar" && (
           <button
             onClick={() => setConfirmarDeshacer(true)}
-            className="min-h-14 rounded-2xl border border-slate-300 px-4 py-3 text-sm font-semibold dark:border-slate-600"
+            className="flex min-h-14 items-center gap-1 rounded-2xl border border-slate-300 px-4 py-3 text-sm font-semibold dark:border-slate-600"
           >
-            Deshacer último cambio
+            <Undo2 className="h-4 w-4" aria-hidden /> Deshacer último cambio
+          </button>
+        )}
+        {pedido.estado === "por_confirmar" && (
+          <button
+            onClick={() => setConfirmarDescartar(true)}
+            className="flex min-h-14 items-center gap-1 rounded-2xl border border-red-300 px-4 py-3 text-sm font-semibold text-red-600 dark:border-red-800"
+          >
+            <Trash2 className="h-4 w-4" aria-hidden /> Descartar
           </button>
         )}
       </div>
 
+      <DialogoConfirmacion
+        abierto={confirmarAvance}
+        titulo={paso?.boton || "Confirmar paso"}
+        mensaje={
+          pedido.botPausado
+            ? `El pedido ${pedido.codigo} avanzará de estado, pero el bot está pausado en este chat y no se enviará el mensaje por WhatsApp.`
+            : panel.modoReal
+              ? `El pedido ${pedido.codigo} avanzará de estado y se enviará el mensaje de esta etapa por WhatsApp a ${pedido.tutor || "el tutor"}.`
+              : `El pedido ${pedido.codigo} avanzará de estado. Modo demostración: el mensaje quedará registrado, no se envía nada real.`
+        }
+        textoConfirmar={paso?.boton || "Sí, continuar"}
+        onCancelar={() => setConfirmarAvance(false)}
+        onConfirmar={() => void avanzar()}
+      />
+      <DialogoConfirmacion
+        abierto={confirmarDescartar}
+        titulo="Descartar registro"
+        mensaje={`Se eliminará el registro ${pedido.codigo} de la bandeja «Por confirmar» (${pedido.mascota}). Úsalo para consultas atendidas o pedidos que no se confirmaron. Esta acción no se puede deshacer.`}
+        textoConfirmar="Sí, descartar"
+        peligro
+        onCancelar={() => setConfirmarDescartar(false)}
+        onConfirmar={async () => {
+          setConfirmarDescartar(false);
+          try {
+            await panel.descartarPedido(pedido.id);
+            onAviso(`Registro ${pedido.codigo} descartado de «Por confirmar».`, "info");
+          } catch (e) {
+            onAviso(`No se pudo descartar: ${e instanceof Error ? e.message : "error"}`, "error");
+          }
+        }}
+      />
       <DialogoConfirmacion
         abierto={confirmarDeshacer}
         titulo="Deshacer último cambio"
@@ -135,8 +200,12 @@ function TarjetaPedido({
         onCancelar={() => setConfirmarDeshacer(false)}
         onConfirmar={async () => {
           setConfirmarDeshacer(false);
-          await panel.deshacerPedido(pedido.id);
-          onAviso(`Se deshizo el último cambio de ${pedido.codigo}, sin reenviar WhatsApp.`);
+          try {
+            await panel.deshacerPedido(pedido.id);
+            onAviso(`Se deshizo el último cambio de ${pedido.codigo}, sin reenviar WhatsApp.`, "info");
+          } catch (e) {
+            onAviso(`No se pudo deshacer: ${e instanceof Error ? e.message : "error"}`, "error");
+          }
         }}
       />
     </article>
@@ -151,7 +220,7 @@ function FormularioNuevoPedido({
 }: {
   panel: Panel;
   onCerrar: () => void;
-  onAviso: (t: string) => void;
+  onAviso: (t: string, tipo?: "ok" | "error" | "info") => void;
   prellenado: Partial<Pedido>;
 }) {
   const [f, setF] = useState<Partial<Pedido>>({
@@ -183,21 +252,23 @@ function FormularioNuevoPedido({
       setError(`Ese código ya existe en otro pedido (${codigoNormalizado}). Revisa que no sea un duplicado.`);
       return;
     }
-    const creado = await panel.crearPedido({
-      ...f,
-      codigo: codigoNormalizado || undefined,
-      origen: f.origen || "manual",
-    });
-    onAviso(
-      `Pedido ${creado.codigo} guardado en «Por confirmar». Pasa a Pedidos activos al presionar «Confirmar pedido», que envía el mensaje oficial de confirmación.`
-    );
-    onCerrar();
+    try {
+      const creado = await panel.crearPedido({
+        ...f,
+        codigo: codigoNormalizado || undefined,
+        origen: f.origen || "manual",
+      });
+      onAviso(
+        `Pedido ${creado.codigo} guardado en «Por confirmar». Pasa a Pedidos activos al presionar «Confirmar pedido», que envía el mensaje oficial de confirmación.`
+      );
+      onCerrar();
+    } catch (e) {
+      setError(`No se pudo guardar: ${e instanceof Error ? e.message : "error desconocido"}`);
+    }
   };
 
   return (
-    <div className="fixed inset-0 z-40 overflow-y-auto bg-black/50 p-3">
-      <div className="mx-auto my-4 w-full max-w-xl rounded-3xl bg-white p-5 shadow-xl dark:bg-slate-800">
-        <h3 className="text-lg font-bold">Nuevo pedido</h3>
+    <ModalFormulario titulo="Nuevo pedido" onCerrar={onCerrar}>
         <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
           Entra a la bandeja «Por confirmar». Solo pasa a Pedidos activos cuando se envía el
           mensaje oficial de «Pedido confirmado».
@@ -326,8 +397,7 @@ function FormularioNuevoPedido({
             </button>
           </div>
         </div>
-      </div>
-    </div>
+    </ModalFormulario>
   );
 }
 
@@ -345,7 +415,9 @@ export default function PedidosTab({ panel }: { panel: Panel }) {
   const visibles = useMemo(() => {
     const q = busqueda.trim().toLowerCase();
     return pedidos.filter((p) => {
-      if (filtroEstado === "activos" && (p.estado === "por_confirmar" || p.estado === "finalizado")) return false;
+      // «Por confirmar» se muestra solo en su bandeja, nunca duplicado aquí.
+      if (p.estado === "por_confirmar") return false;
+      if (filtroEstado === "activos" && p.estado === "finalizado") return false;
       if (filtroEstado === "finalizado" && p.estado !== "finalizado") return false;
       if (
         filtroEstado !== "activos" &&
@@ -381,15 +453,15 @@ export default function PedidosTab({ panel }: { panel: Panel }) {
             setAvisoPdf("");
             setMostrarForm(true);
           }}
-          className="min-h-14 flex-1 rounded-2xl bg-emerald-500 px-5 py-3 text-base font-bold text-white shadow-sm active:bg-emerald-600"
+          className="flex min-h-14 flex-1 items-center justify-center gap-2 rounded-2xl bg-emerald-500 px-5 py-3 text-base font-bold text-white shadow-sm active:bg-emerald-600"
         >
-          + Nuevo pedido
+          <Plus className="h-5 w-5" aria-hidden /> Nuevo pedido
         </button>
         <button
           onClick={() => inputPdf.current?.click()}
-          className="min-h-14 flex-1 rounded-2xl border-2 border-emerald-500 px-5 py-3 text-base font-bold text-emerald-700 dark:text-emerald-300"
+          className="flex min-h-14 flex-1 items-center justify-center gap-2 rounded-2xl border-2 border-emerald-500 px-5 py-3 text-base font-bold text-emerald-700 dark:text-emerald-300"
         >
-          Leer nota de remisión PDF
+          <FileText className="h-5 w-5" aria-hidden /> Leer nota de remisión PDF
         </button>
         <input
           ref={inputPdf}
@@ -404,7 +476,7 @@ export default function PedidosTab({ panel }: { panel: Panel }) {
         />
       </div>
       {avisoPdf && <Aviso tipo="info" texto={avisoPdf} />}
-      {aviso && <Aviso texto={aviso} />}
+      {aviso.texto && <Aviso tipo={aviso.tipo} texto={aviso.texto} />}
 
       {porConfirmar.length > 0 && (
         <div className="space-y-3">

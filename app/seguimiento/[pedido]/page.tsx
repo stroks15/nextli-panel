@@ -16,6 +16,8 @@ interface DatosSeguimiento {
   estado: EstadoPedido;
   dedicatoria: string;
   actualizadoEn: string;
+  creadoEn?: string;
+  eventos?: { estado: EstadoPedido; creadoEn: string }[];
   demo?: boolean;
 }
 
@@ -29,6 +31,16 @@ export default function PaginaSeguimiento({
   const [datos, setDatos] = useState<DatosSeguimiento | null>(null);
   const [error, setError] = useState("");
   const [cargando, setCargando] = useState(true);
+
+  // Modo oscuro también en la vista pública (misma preferencia del panel
+  // o la del sistema del tutor).
+  useEffect(() => {
+    const guardado = localStorage.getItem("nextli-panel-tema");
+    const oscuro =
+      guardado === "oscuro" ||
+      (!guardado && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    document.documentElement.classList.toggle("dark", oscuro);
+  }, []);
 
   useEffect(() => {
     (async () => {
@@ -60,6 +72,7 @@ export default function PaginaSeguimiento({
               estado: p.estado,
               dedicatoria: p.dedicatoria,
               actualizadoEn: p.actualizadoEn,
+              creadoEn: p.creadoEn,
               demo: true,
             });
             setCargando(false);
@@ -81,12 +94,12 @@ export default function PaginaSeguimiento({
       <header className="text-center">
         <p className="text-sm font-bold uppercase tracking-widest text-emerald-600">NEXTLI</p>
         <h1 className="mt-1 text-2xl font-extrabold">Seguimiento de tu pedido</h1>
-        <p className="mt-1 font-mono text-sm text-slate-500">{codigo}</p>
+        <p className="mt-1 font-mono text-sm text-slate-500 dark:text-slate-400">{codigo}</p>
       </header>
 
       {cargando && <p className="py-16 text-center text-slate-500">Buscando tu pedido…</p>}
       {error && (
-        <div className="mt-8 rounded-3xl border border-amber-200 bg-amber-50 p-5 text-center text-sm leading-relaxed text-amber-900">
+        <div className="mt-8 rounded-3xl border border-amber-200 bg-amber-50 p-5 text-center text-sm leading-relaxed text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
           {error}
         </div>
       )}
@@ -110,10 +123,12 @@ export default function PaginaSeguimiento({
             <LineaTiempo
               estado={datos.estado}
               comunitaria={datos.servicio === "Cremación comunitaria"}
+              creadoEn={datos.creadoEn}
+              eventos={datos.eventos}
             />
           </div>
           {datos.demo && (
-            <p className="mb-3 rounded-2xl bg-amber-50 px-3 py-2 text-center text-xs font-semibold text-amber-800">
+            <p className="mb-3 rounded-2xl bg-amber-50 px-3 py-2 text-center text-xs font-semibold text-amber-800 dark:bg-amber-950 dark:text-amber-200">
               Vista de demostración con datos de ejemplo.
             </p>
           )}

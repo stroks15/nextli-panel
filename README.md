@@ -18,7 +18,9 @@ persona.
   ningún mensaje real se envía; todo queda registrado en el log. Ideal para
   probar la interfaz y el simulador.
 - **Modo real**: al poner las variables de entorno de Supabase y WhatsApp, los
-  pedidos viven en Supabase y los mensajes salen por WhatsApp Cloud API.
+  pedidos viven en Supabase y los mensajes salen por WhatsApp Cloud API. El
+  acceso exige la contraseña de trabajador (`PANEL_PASSWORD`): sin ella el
+  panel queda **cerrado por seguridad** y no muestra datos reales.
 
 ## Probar en local
 
@@ -46,10 +48,12 @@ nextli-panel/
 │   └── api/
 │       ├── webhook/whatsapp/route.ts     Webhook Meta: verificación, firma,
 │       │                                 clasificador, estatus, auto-bots, medios
-│       ├── pedidos/route.ts              Pedidos (crear/avanzar/deshacer) + envío WA
-│       ├── plantillas/route.ts           CRUD de auto-bots y adjuntos
+│       ├── sesion/route.ts               Login de trabajador (cookie firmada)
+│       ├── pedidos/route.ts              Pedidos + envío WA (con sesión)
+│       ├── plantillas/route.ts           CRUD de auto-bots y adjuntos (con sesión)
+│       ├── adjuntos/route.ts             Subida/borrado en Storage (con sesión)
 │       ├── seguimiento/[pedido]/route.ts Seguimiento público (campos seguros)
-│       └── conexion/route.ts             Estado de conexión y prueba de envío
+│       └── conexion/route.ts             Estado, config guardada y prueba (con sesión)
 ├── components/
 │   ├── PedidosTab.tsx        Tarjetas, bandeja Por confirmar, nuevo pedido, PDF
 │   ├── AutoBotTab.tsx        Editor de bots, adjuntos y simulador
@@ -65,10 +69,13 @@ nextli-panel/
 │   ├── pdf-nota.ts           Lectura de nota de remisión PDF en el navegador
 │   ├── adjuntos.ts           Validación de adjuntos (límites WhatsApp)
 │   ├── whatsapp.ts           Graph API: texto, medios, firma X-Hub-Signature-256
-│   ├── store.ts              Datos: demo localStorage o API real
+│   ├── auth.ts               Sesión firmada HMAC + guardia de API (fail-closed)
+│   ├── telefono.ts           Teléfono canónico para la pausa de chat
+│   ├── store.ts              Datos: demo localStorage o API real (polling 30 s)
 │   ├── seed.ts               Datos semilla del modo demostración
 │   └── db.ts / supabase-server.ts
-├── supabase/migrations/0001_panel_nextli.sql
+├── supabase/migrations/0001_panel_nextli.sql   Tablas, RLS, bucket y semillas
+├── supabase/migrations/0002_semilla_bots.sql   Semilla de bots (idempotente)
 ├── .env.example
 └── README.md
 ```
@@ -81,7 +88,9 @@ nextli-panel/
    También puedes crear el pedido a mano o leyendo la nota de remisión en PDF
    (100 % en el navegador; como ese PDF es una imagen, se prellena el código
    NXT desde el nombre del archivo y el resto se captura en el formulario).
-2. Ningún mensaje de dudas, cotización o precio crea un pedido activo.
+2. Ningún mensaje de dudas, cotización o precio crea un pedido activo: se
+   registra como tarjeta de consulta atendible en «Por confirmar» (con botón
+   «Descartar» cuando ya se atendió).
 3. El pedido pasa a **Pedidos activos** solo al enviar el mensaje oficial de
    **«Pedido confirmado»**: con el botón «Confirmar pedido» de la bandeja, o
    cuando el sistema detecta esa frase exacta con el código NXT en un mensaje
@@ -90,8 +99,12 @@ nextli-panel/
    Iniciar recolección → Marcar recolectado → Iniciar despedida (cremación) →
    Iniciar entrega → Finalizar acompañamiento. En cremación comunitaria el
    último paso es «Enviar certificado digital». Cada avance envía el mensaje
-   empático de esa etapa por WhatsApp y guarda la marca de tiempo.
-   «Deshacer último cambio» regresa el estado sin reenviar WhatsApp.
+   empático de esa etapa por WhatsApp y guarda la marca de tiempo. El panel
+   avisa con honestidad si el mensaje se envió, si el bot está pausado, si
+   WhatsApp no está configurado o si Meta lo rechazó. «Deshacer último
+   cambio» regresa el estado (en comunitaria, de certificado a despedida)
+   sin reenviar WhatsApp. En modo real los pedidos nuevos aparecen solos
+   (actualización cada 30 segundos).
 5. El cliente consulta su estado escribiendo su código `NXT-XXXX-XXXX` por
    WhatsApp o abriendo `/seguimiento/NXT-XXXX-XXXX`.
 6. **Silencio respetuoso**: si el tutor escribe una pregunta abierta o una
@@ -100,15 +113,16 @@ nextli-panel/
 
 ## Pasar a modo real
 
-### 1. Supabase (mismo proyecto del configurador)
+### 1. Supabase (proyecto del panel)
 
-1. Entra a tu proyecto de Supabase (el mismo de `config.js`:
-   `https://gzdoqxhvwiivwqmkxcem.supabase.co`).
+1. Entra a tu proyecto de Supabase elegido para el panel.
 2. SQL Editor → pega `supabase/migrations/0001_panel_nextli.sql` → Run.
    Crea `pedidos`, `pedido_eventos`, `plantillas_bot`, `bot_adjuntos`,
    `mensajes_log`, `chats_pausados`, `config_whatsapp` y el bucket
-   `bot-adjuntos`, con RLS activado. **No toca** las tablas existentes de
-   inventario (`nextli_settings`, `nextli_inventory_secret`, etc.).
+   `bot-adjuntos`, con RLS activado, y siembra las plantillas base y los
+   auto-bots de palabras clave. **No toca** ninguna tabla existente.
+   Si la 0001 ya se había aplicado antes, ejecuta también
+   `0002_semilla_bots.sql` (idempotente: no duplica nada).
 3. Settings → API: copia la llave **service_role** (solo servidor) y la
    llave pública.
 
@@ -127,7 +141,8 @@ cliente).
 1. Sube esta carpeta a un repositorio (o impórtala) y crea el proyecto en
    Vercel con la configuración por defecto de Next.js.
 2. En Settings → Environment Variables pega las variables de `.env.example`
-   con tus valores reales.
+   con tus valores reales, **incluida `PANEL_PASSWORD`** (la contraseña de
+   trabajador que tú elijas; sin ella el panel queda cerrado).
 3. Despliega. La URL del webhook para Meta será
    `https://TU-DOMINIO.vercel.app/api/webhook/whatsapp`.
 4. En la pestaña Conexión usa «Enviar prueba» a tu propio número para
@@ -135,21 +150,37 @@ cliente).
 
 ## Notas de seguridad
 
-- El Access Token de WhatsApp y la llave service_role de Supabase viven solo
-  en variables de entorno del servidor; nunca en el navegador ni en GitHub.
+- **Login de trabajador**: en modo real el panel exige `PANEL_PASSWORD` y
+  guarda la sesión en una cookie httpOnly firmada con HMAC (7 días; llave
+  `PANEL_SESSION_SECRET` o derivada de la contraseña). Todas las API
+  internas responden 401 sin sesión; la única pública es el seguimiento por
+  código (campos seguros) y el webhook (con firma de Meta). Sin
+  `PANEL_PASSWORD` las API quedan cerradas (503, fail-closed).
+- El Access Token, el App Secret, el Verify Token, la contraseña del panel
+  y la llave service_role viven solo en variables de entorno del servidor;
+  nunca en el navegador, en localStorage, en la base de datos ni en GitHub.
+  En el panel (tabla `config_whatsapp`) solo se guardan Phone Number ID y
+  WABA ID.
 - Las tablas tienen RLS: el panel autenticado accede completo y el público no
   tiene acceso directo. El seguimiento público se sirve desde el servidor
   exponiendo solo campos seguros (mascota, servicio, estado, dedicatoria),
   nunca teléfono, dirección ni pagos.
-- El webhook valida la firma `X-Hub-Signature-256` cuando
-  `WHATSAPP_APP_SECRET` está configurado.
+- El webhook es fail-closed en modo real: sin `WHATSAPP_APP_SECRET` rechaza
+  todo POST (403) y valida la firma `X-Hub-Signature-256` de cada mensaje.
+  Sin `WHATSAPP_VERIFY_TOKEN` la verificación GET de Meta falla (no hay
+  token por defecto en el código).
 - El bucket `bot-adjuntos` es de lectura pública porque WhatsApp necesita
-  descargar el archivo por enlace HTTPS; la escritura es solo del panel.
-  No subas ahí documentos con datos personales de clientes.
+  descargar el archivo por enlace HTTPS; la escritura es solo del panel
+  (subida por API autenticada con service_role, borrado al quitar el
+  adjunto). No subas ahí documentos con datos personales de clientes.
+  Nota: en Vercel el cuerpo de la petición tiene límite (~4.5 MB), así que
+  adjuntos más grandes pueden fallar al subir desde el panel aunque
+  WhatsApp acepte hasta 16/100 MB; el error se muestra en pantalla.
 
 ## Qué queda pendiente de Edgar
 
-1. Aplicar la migración SQL en Supabase (paso 1 de arriba).
+1. Aplicar la migración SQL en Supabase (paso 1 de arriba) y elegir la
+   contraseña de trabajador `PANEL_PASSWORD` al poner las variables.
 2. Crear la app de Meta y la cuenta de WhatsApp Business con el número de
    NEXTLI; obtener Phone Number ID, WABA ID, token permanente y App Secret.
 3. Mandar a aprobar en Meta las plantillas de mensaje de cada etapa.

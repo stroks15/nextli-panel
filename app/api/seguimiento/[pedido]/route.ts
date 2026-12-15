@@ -1,13 +1,14 @@
 import { NextResponse } from "next/server";
 import { normalizarCodigoNXT } from "@/lib/codigo-nxt";
 import { pedidoDesdeFila } from "@/lib/db";
-import { pedidosSemilla } from "@/lib/seed";
+import { eventosSemilla, pedidosSemilla } from "@/lib/seed";
 import { supabaseServidor } from "@/lib/supabase-server";
 
 export const dynamic = "force-dynamic";
 
 // Seguimiento público: solo campos seguros, buscado por código NXT.
-// Nunca expone teléfono, dirección ni datos de pago.
+// Nunca expone teléfono, dirección ni datos de pago. Incluye la fecha de
+// cada paso (estado + marca de tiempo) para la línea de tiempo.
 
 export async function GET(
   _req: Request,
@@ -33,6 +34,9 @@ export async function GET(
       dedicatoria: demo.dedicatoria,
       actualizadoEn: demo.actualizadoEn,
       creadoEn: demo.creadoEn,
+      eventos: eventosSemilla()
+        .filter((e) => e.codigo === codigo)
+        .map((e) => ({ estado: e.estado, creadoEn: e.creadoEn })),
     });
   }
   const { data, error } = await sb
@@ -43,6 +47,11 @@ export async function GET(
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   if (!data) return NextResponse.json({ error: "Pedido no encontrado" }, { status: 404 });
   const p = pedidoDesdeFila(data);
+  const { data: eventos } = await sb
+    .from("pedido_eventos")
+    .select("estado, creado_en")
+    .eq("pedido_id", p.id)
+    .order("creado_en", { ascending: true });
   return NextResponse.json({
     codigo: p.codigo,
     mascota: p.mascota,
@@ -52,5 +61,6 @@ export async function GET(
     dedicatoria: p.dedicatoria,
     actualizadoEn: p.actualizadoEn,
     creadoEn: p.creadoEn,
+    eventos: (eventos || []).map((e) => ({ estado: e.estado, creadoEn: e.creado_en })),
   });
 }

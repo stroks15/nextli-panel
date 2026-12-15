@@ -101,6 +101,7 @@ export function botDesdeFila(f: any, adjuntos: any[] = []): AutoBot {
         mime: a.mime || "",
         tamano: Number(a.tamano || 0),
         url: a.url || "",
+        storagePath: a.storage_path || "",
         caption: a.caption || "",
         orden: a.orden || 0,
       })),
