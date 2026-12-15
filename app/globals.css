@@ -1,0 +1,27 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-salvia: #10b981;
+  --color-salvia-oscuro: #059669;
+  --color-fondo: #f8fafc;
+  --color-fondo-oscuro: #0f172a;
+  --font-sans: ui-sans-system, system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+}
+
+html {
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  background-color: #f8fafc;
+  color: #1e293b;
+  font-family: var(--font-sans);
+}
+
+.dark body {
+  background-color: #0f172a;
+  color: #e2e8f0;
+}
