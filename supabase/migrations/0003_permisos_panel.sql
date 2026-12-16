@@ -25,4 +25,16 @@ grant select, insert, update, delete on table
   public.config_whatsapp
 to authenticated;
 
+-- anon no debe tener acceso directo (la RLS ya bloqueaba filas sin política,
+-- pero se retira también el privilegio de tabla por defensa en profundidad).
+revoke all on table
+  public.pedidos,
+  public.pedido_eventos,
+  public.plantillas_bot,
+  public.bot_adjuntos,
+  public.mensajes_log,
+  public.chats_pausados,
+  public.config_whatsapp
+from anon;
+
 -- Las tablas del panel usan uuid por defecto; no necesitan secuencias.
