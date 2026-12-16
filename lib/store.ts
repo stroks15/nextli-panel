@@ -1,11 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { generarCodigoNXT } from "./codigo-nxt";
-import { botDeEtapa } from "./bot-engine";
+import { extraerCodigoNXT, generarCodigoNXT } from "./codigo-nxt";
+import { buscarAutoBot, botDeEtapa } from "./bot-engine";
 import { estadoAnterior, siguientePaso } from "./flujo";
-import { renderizarPlantilla } from "./plantillas";
+import { clasificarMensaje, parsearMensajeConfigurador } from "./parser";
+import { renderizarPlantilla, textoEstadoParaCliente } from "./plantillas";
 import { autoBotsSemilla, eventosSemilla, logSemilla, pedidosSemilla } from "./seed";
+import { telefonoCanonico } from "./telefono";
 import type {
   AdjuntoBot,
   AutoBot,
@@ -517,6 +519,249 @@ export function usePanel(modoReal: boolean) {
     [modoReal, actualizar, api]
   );
 
+  /**
+   * Simulador de clientes (SOLO demo): procesa un mensaje como si hubiera
+   * llegado por WhatsApp, replicando el flujo del webhook real
+   * (app/api/webhook/whatsapp) sobre los datos locales: pausa/silencio,
+   * pedido del configurador y consultas de precio a «Por confirmar»,
+   * estatus por código NXT, emocional a acompañamiento humano y
+   * auto-bots por palabra clave con cooldown según el log. Todo queda en
+   * el mismo log demo, así que se refleja en Chats y en Pedidos. En modo
+   * real no hace nada. Devuelve una nota honesta de qué pasó.
+   */
+  const simularMensajeCliente = useCallback(
+    (
+      telefono: string,
+      texto: string,
+      cliente: { nombre?: string; mascota?: string; codigo?: string } = {}
+    ): { nota: string; respondio: boolean } => {
+      if (modoReal) {
+        return {
+          nota: "El simulador de clientes solo existe en modo demostración.",
+          respondio: false,
+        };
+      }
+      const d = datosRef.current;
+      const limpio = texto.trim();
+      if (!d || !limpio) return { nota: "Escribe un mensaje para simular.", respondio: false };
+
+      const canonico = telefonoCanonico(telefono);
+      const clasificacion = clasificarMensaje(limpio);
+      const codigoTexto = extraerCodigoNXT(limpio) || "";
+      const pedidosTelefono = d.pedidos.filter(
+        (p) => telefonoCanonico(p.telefono) === canonico
+      );
+      const pedidoTelefono =
+        pedidosTelefono.find((p) => p.estado !== "finalizado") || pedidosTelefono[0] || null;
+      const codigoLog = codigoTexto || pedidoTelefono?.codigo || cliente.codigo || "";
+
+      const ahora = Date.now();
+      let pasoMs = 0;
+      const logs: MensajeLog[] = [];
+      const agregar = (direccion: MensajeLog["direccion"], codigo: string, textoLog: string) => {
+        logs.push({
+          id: uid(),
+          direccion,
+          telefono: canonico,
+          codigo,
+          texto: textoLog,
+          creadoEn: new Date(ahora + pasoMs++ * 600).toISOString(),
+        });
+      };
+      agregar("entrante", codigoLog, limpio);
+
+      let nota = "";
+      let respondio = false;
+      let pedidoNuevo: Pedido | null = null;
+      let notasActualizadas: { id: string; notas: string } | null = null;
+      let marcarHumano: string[] = [];
+
+      const pedidoCompleto = (parcial: Partial<Pedido>): Pedido => ({
+        id: uid(),
+        codigo: parcial.codigo || generarCodigoNXT(),
+        estado: "por_confirmar",
+        creadoEn: new Date(ahora).toISOString(),
+        actualizadoEn: new Date(ahora).toISOString(),
+        tutor: parcial.tutor || "",
+        telefono: parcial.telefono || canonico,
+        direccion: parcial.direccion || "",
+        mascota: parcial.mascota || "",
+        especie: parcial.especie || "Perro",
+        raza: parcial.raza || "",
+        color: parcial.color || "",
+        peso: parcial.peso || "0 – 10 kg",
+        servicio: parcial.servicio || "Cremación individual",
+        urna: parcial.urna || "",
+        colorVinilo: parcial.colorVinilo || "",
+        paquetePlus: Boolean(parcial.paquetePlus),
+        certificado: parcial.certificado || "",
+        dedicatoria: (parcial.dedicatoria || "").slice(0, 60),
+        edadMascota: parcial.edadMascota || "",
+        fechaPartida: parcial.fechaPartida || "",
+        estadoPago: parcial.estadoPago || "No pagado",
+        total: parcial.total ?? null,
+        notas: parcial.notas || "",
+        origen: parcial.origen || "simulador-demo",
+        botPausado: false,
+        requiereHumano: false,
+      });
+
+      // Silencio respetuoso: chat pausado, el bot no responde (como webhook).
+      const pausado =
+        pedidosTelefono.some((p) => p.botPausado && p.estado !== "finalizado") ||
+        Boolean(pedidoTelefono?.botPausado);
+      if (pausado) {
+        nota =
+          "El bot no respondió: este chat está pausado (silencio respetuoso). El mensaje quedó en la pestaña Chats para que responda una persona. Reactiva el bot desde Chats para seguir probando.";
+      } else if (clasificacion === "pedido_configurador") {
+        const campos = parsearMensajeConfigurador(limpio, canonico);
+        if (campos) {
+          if (!campos.codigo) campos.codigo = generarCodigoNXT();
+          const existente = d.pedidos.find((p) => p.codigo === campos.codigo);
+          if (!existente) {
+            pedidoNuevo = pedidoCompleto({ ...campos, estado: "por_confirmar" });
+            agregar(
+              "sistema",
+              campos.codigo,
+              "Pedido del configurador registrado en Por confirmar (simulación demo)."
+            );
+            nota = `Pedido del configurador detectado: se creó la tarjeta ${campos.codigo} en «Por confirmar» (pestaña Pedidos). El bot no responde a este mensaje, igual que en el webhook real.`;
+          } else {
+            nota = `Pedido del configurador detectado, pero el código ${campos.codigo} ya existe: no se duplicó la tarjeta.`;
+          }
+        } else {
+          nota = "Parecía pedido del configurador, pero no se pudieron leer sus campos.";
+        }
+      } else if (clasificacion === "consulta_estado" && codigoTexto) {
+        const pedido = d.pedidos.find((p) => p.codigo === codigoTexto) || null;
+        if (pedido && !pedido.botPausado) {
+          const respuesta = textoEstadoParaCliente(pedido);
+          agregar("saliente", codigoTexto, `[bot:estatus] ${respuesta}`);
+          respondio = true;
+          nota = `Consulta de estatus: el bot respondió el estado de ${pedido.mascota || "su compañero"} (${codigoTexto}), sin crear pedido nuevo.`;
+        } else if (pedido?.botPausado) {
+          nota =
+            "El bot no respondió: ese pedido tiene el chat pausado. El mensaje quedó en Chats para una persona.";
+        } else {
+          const respuesta =
+            "Hola. No encontramos un pedido con ese número. Revisa que sea el código completo que te compartimos (formato NXT-XXXX-XXXX) o escríbenos y una persona de nuestro equipo te ayuda con calma.";
+          agregar("saliente", codigoTexto, `[bot:estatus] ${respuesta}`);
+          respondio = true;
+          nota = `Consulta de estatus: no existe un pedido con el código ${codigoTexto}; el bot pidió revisarlo, sin crear pedido nuevo.`;
+        }
+      } else if (clasificacion === "emocional") {
+        marcarHumano = (codigoTexto
+          ? d.pedidos.filter((p) => p.codigo === codigoTexto)
+          : pedidosTelefono.filter((p) => p.estado !== "finalizado")
+        ).map((p) => p.id);
+        agregar(
+          "sistema",
+          codigoLog,
+          "Silencio respetuoso: bot pausado, requiere acompañamiento humano (simulación demo)."
+        );
+        nota =
+          "Expresión emocional detectada: silencio respetuoso. El bot NO respondió, el chat quedó pausado y marcado «Requiere acompañamiento humano» en Chats y Pedidos, para que responda una persona. Reactiva el bot desde Chats cuando quieras seguir probando.";
+      } else {
+        let notaTarjeta = "";
+        if (clasificacion === "consulta_precio") {
+          const reciente = d.pedidos.find(
+            (p) =>
+              p.estado === "por_confirmar" &&
+              p.origen === "consulta-whatsapp" &&
+              telefonoCanonico(p.telefono) === canonico &&
+              ahora - new Date(p.creadoEn).getTime() < 24 * 3600_000
+          );
+          if (reciente) {
+            notasActualizadas = {
+              id: reciente.id,
+              notas: `${reciente.notas || ""}\n— ${limpio}`.slice(-1000),
+            };
+            agregar(
+              "sistema",
+              reciente.codigo,
+              "Nueva duda del mismo contacto: se agregó a su tarjeta de consulta en Por confirmar (simulación demo)."
+            );
+            notaTarjeta = `La duda se agregó a su tarjeta de consulta ${reciente.codigo} en «Por confirmar», sin duplicarla.`;
+          } else {
+            const codigoLibre =
+              cliente.codigo && !d.pedidos.some((p) => p.codigo === cliente.codigo)
+                ? cliente.codigo
+                : generarCodigoNXT();
+            pedidoNuevo = pedidoCompleto({
+              codigo: codigoLibre,
+              tutor: cliente.nombre || pedidoTelefono?.tutor || "",
+              telefono: canonico,
+              mascota: cliente.mascota || pedidoTelefono?.mascota || "Consulta por WhatsApp",
+              notas: `Consulta recibida por WhatsApp (simulación demo): «${limpio}»`,
+              origen: "consulta-whatsapp",
+            });
+            agregar(
+              "sistema",
+              codigoLibre,
+              "Consulta de precios/dudas registrada como tarjeta en Por confirmar; no crea pedido activo (simulación demo)."
+            );
+            notaTarjeta = `Se creó la tarjeta de consulta ${codigoLibre} en «Por confirmar» (pestaña Pedidos); no es un pedido activo.`;
+          }
+        }
+        // Auto-bot por palabra clave con cooldown según el log, como webhook.
+        const ultimoEnvio: Record<string, number> = {};
+        for (const m of d.log) {
+          if (m.direccion !== "saliente" || telefonoCanonico(m.telefono) !== canonico) continue;
+          const marca = m.texto.match(/^\[bot:([^\]]+)\]/);
+          if (marca && !ultimoEnvio[marca[1]]) {
+            ultimoEnvio[marca[1]] = new Date(m.creadoEn).getTime();
+          }
+        }
+        const pedidoRef: Partial<Pedido> = codigoTexto
+          ? d.pedidos.find((p) => p.codigo === codigoTexto) || { codigo: codigoTexto }
+          : pedidoTelefono || {
+              tutor: cliente.nombre || "",
+              mascota: cliente.mascota || "",
+              codigo: cliente.codigo || "",
+            };
+        const resultado = buscarAutoBot(limpio, d.bots, pedidoRef, ultimoEnvio, ahora);
+        if (resultado) {
+          agregar("saliente", codigoLog, `[bot:${resultado.bot.id}] ${resultado.mensaje}`);
+          respondio = true;
+          const adjuntos = resultado.bot.adjuntos.length
+            ? ` También enviaría ${resultado.bot.adjuntos.length} adjunto(s) (${resultado.bot.adjuntos
+                .map((a) => a.nombre)
+                .join(", ")}); en la simulación no se manda ningún archivo.`
+            : "";
+          nota = `Respondió el auto-bot «${resultado.bot.nombre}» con la plantilla editable de la pestaña Auto-Bot.${adjuntos}${notaTarjeta ? " " + notaTarjeta : ""}`;
+        } else {
+          const sinCooldown = buscarAutoBot(limpio, d.bots, pedidoRef, {}, ahora);
+          nota = sinCooldown
+            ? `El bot no respondió: «${sinCooldown.bot.nombre}» ya le escribió a este cliente y está en su tiempo de espera (cooldown de ${sinCooldown.bot.cooldownMinutos} min), igual que en el webhook real.${notaTarjeta ? " " + notaTarjeta : ""}`
+            : `El bot no respondió: ningún auto-bot por palabra clave coincide con ese mensaje. El mensaje quedó en la pestaña Chats para que responda una persona.${notaTarjeta ? " " + notaTarjeta : ""}`;
+        }
+      }
+
+      actualizar((prev) => {
+        if (pedidoNuevo) prev.pedidos.unshift(pedidoNuevo);
+        if (notasActualizadas) {
+          const p = prev.pedidos.find((x) => x.id === notasActualizadas.id);
+          if (p) {
+            p.notas = notasActualizadas.notas;
+            p.actualizadoEn = new Date(ahora).toISOString();
+          }
+        }
+        for (const id of marcarHumano) {
+          const p = prev.pedidos.find((x) => x.id === id);
+          if (p) {
+            p.botPausado = true;
+            p.requiereHumano = true;
+            p.actualizadoEn = new Date(ahora).toISOString();
+          }
+        }
+        prev.log = [...logs.reverse(), ...prev.log].slice(0, 300);
+        return prev;
+      });
+      return { nota, respondio };
+    },
+    [modoReal, actualizar]
+  );
+
   const restablecerDemo = useCallback(() => {
     const semilla = datosSemilla();
     setDatos(semilla);
@@ -541,6 +786,7 @@ export function usePanel(modoReal: boolean) {
     eliminarAdjuntoArchivo,
     guardarConfig,
     agregarLog,
+    simularMensajeCliente,
     restablecerDemo,
   };
 }

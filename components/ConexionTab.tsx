@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { generarCodigoNXT } from "@/lib/codigo-nxt";
 import type { Panel } from "@/lib/store";
+import SimuladorClientes from "./SimuladorClientes";
 import { Aviso, Campo, DialogoConfirmacion, claseInput, useAvisoTemporal } from "./ui";
 
 interface EstadoServidor {
@@ -182,6 +183,10 @@ export default function ConexionTab({ panel }: { panel: Panel }) {
           </button>
         )}
       </div>
+
+      {/* Solo en demostración: teléfono WhatsApp del cliente simulado.
+          En modo real no aparece, para no fingir conversaciones. */}
+      {!panel.modoReal && <SimuladorClientes panel={panel} />}
 
       <div className="rounded-3xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-700 dark:bg-slate-800">
         <h2 className="font-bold">Se guarda en el panel (Supabase)</h2>
