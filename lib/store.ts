@@ -115,6 +115,12 @@ export function usePanel(modoReal: boolean) {
           if (!parsed.log?.some((m) => m.direccion === "entrante")) {
             parsed.log = [...logSemilla(), ...(parsed.log || [])];
           }
+          // Demostraciones guardadas antes del saludo de bienvenida no lo
+          // traen: se agrega la semilla sin tocar los bots ya editados.
+          if (!parsed.bots?.some((b) => b.id === "semilla-saludo")) {
+            const saludo = autoBotsSemilla().find((b) => b.id === "semilla-saludo");
+            if (saludo) parsed.bots = [saludo, ...(parsed.bots || [])];
+          }
           setDatos(parsed);
           guardarDemo(parsed);
         } else {

@@ -89,10 +89,21 @@ export const BOTS_PALABRA_CLAVE_SEMILLA: {
   id: string;
   nombre: string;
   disparadores: string[];
+  coincidencia?: "exacta" | "contiene" | "empieza_con";
   prioridad: number;
   cooldownMinutos: number;
   plantilla: string;
 }[] = [
+  {
+    id: "semilla-saludo",
+    nombre: "Saludo de bienvenida",
+    disparadores: ["hola", "buen día", "buen dia", "buenos días", "buenos dias", "buenas tardes", "buenas noches"],
+    coincidencia: "exacta",
+    prioridad: 15,
+    cooldownMinutos: 720,
+    plantilla:
+      "Hola, gracias por escribir a NEXTLI. Te acompañamos con calma y respeto. Puedes escribir tu código de pedido (NXT-XXXX-XXXX) para conocer su estado, pedir el catálogo de urnas o preguntar por nuestros servicios y precios. Y si prefieres, cuéntanos con tus palabras qué necesitas y una persona de nuestro equipo te atiende.",
+  },
   {
     id: "semilla-catalogo",
     nombre: "Catálogo de urnas",
@@ -147,7 +158,7 @@ export function autoBotsPalabraClaveSemilla(): AutoBot[] {
     tipo: "palabra_clave" as const,
     etapa: "" as const,
     disparadores: b.disparadores,
-    coincidencia: "contiene" as const,
+    coincidencia: b.coincidencia ?? ("contiene" as const),
     prioridad: b.prioridad,
     cooldownMinutos: b.cooldownMinutos,
     activo: true,
