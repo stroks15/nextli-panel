@@ -108,6 +108,11 @@ export function usePanel(modoReal: boolean) {
             wabaId: parsed.config?.wabaId || "",
             verifyToken: "",
           };
+          // Demostraciones guardadas antes de la pestaña Chats no traen
+          // conversaciones: se agregan las semilla sin tocar lo demás.
+          if (!parsed.log?.some((m) => m.direccion === "entrante")) {
+            parsed.log = [...logSemilla(), ...(parsed.log || [])];
+          }
           setDatos(parsed);
           guardarDemo(parsed);
         } else {

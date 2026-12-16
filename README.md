@@ -2,7 +2,8 @@
 
 Panel web mobile-first para **NEXTLI Servicios Funerarios**: gestor de pedidos
 activos con botones secuenciales de un solo toque, bandeja «Por confirmar»,
-auto-bots de WhatsApp editables con adjuntos, simulador, seguimiento público
+conversaciones de WhatsApp estilo app oficial (pestaña Chats), auto-bots
+editables con adjuntos, simulador, seguimiento público
 por código de pedido y conexión con WhatsApp Cloud API (Meta).
 
 El número de pedido es el mismo que ya genera el configurador en producción:
@@ -43,19 +44,22 @@ Para producción local: `npm run build` y luego `npm run start`.
 ```
 nextli-panel/
 ├── app/
-│   ├── page.tsx                          Panel (4 pestañas, navegación inferior)
+│   ├── page.tsx                          Panel (5 pestañas, navegación inferior)
 │   ├── seguimiento/[pedido]/page.tsx     Vista pública del tutor por código NXT
 │   └── api/
 │       ├── webhook/whatsapp/route.ts     Webhook Meta: verificación, firma,
 │       │                                 clasificador, estatus, auto-bots, medios
 │       ├── sesion/route.ts               Login de trabajador (cookie firmada)
 │       ├── pedidos/route.ts              Pedidos + envío WA (con sesión)
+│       ├── chats/route.ts                Lista de conversaciones WA (con sesión)
+│       ├── chats/[telefono]/route.ts     Hilo, envío y pausa del bot (con sesión)
 │       ├── plantillas/route.ts           CRUD de auto-bots y adjuntos (con sesión)
 │       ├── adjuntos/route.ts             Subida/borrado en Storage (con sesión)
 │       ├── seguimiento/[pedido]/route.ts Seguimiento público (campos seguros)
 │       └── conexion/route.ts             Estado, config guardada y prueba (con sesión)
 ├── components/
 │   ├── PedidosTab.tsx        Tarjetas, bandeja Por confirmar, nuevo pedido, PDF
+│   ├── ChatsTab.tsx          Conversaciones WhatsApp: lista, hilo y respuesta
 │   ├── AutoBotTab.tsx        Editor de bots, adjuntos y simulador
 │   ├── SeguimientoTab.tsx    Buscar pedido, línea de tiempo, actividad
 │   ├── ConexionTab.tsx       Credenciales Meta, webhook, prueba, guía paso a paso
@@ -71,11 +75,13 @@ nextli-panel/
 │   ├── whatsapp.ts           Graph API: texto, medios, firma X-Hub-Signature-256
 │   ├── auth.ts               Sesión firmada HMAC + guardia de API (fail-closed)
 │   ├── telefono.ts           Teléfono canónico para la pausa de chat
+│   ├── chats.ts              Agrupación de mensajes_log en conversaciones
 │   ├── store.ts              Datos: demo localStorage o API real (polling 30 s)
 │   ├── seed.ts               Datos semilla del modo demostración
 │   └── db.ts / supabase-server.ts
 ├── supabase/migrations/0001_panel_nextli.sql   Tablas, RLS, bucket y semillas
 ├── supabase/migrations/0002_semilla_bots.sql   Semilla de bots (idempotente)
+├── supabase/migrations/0003_permisos_panel.sql Permisos de tabla del servidor
 ├── .env.example
 └── README.md
 ```

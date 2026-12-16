@@ -7,6 +7,7 @@ import {
   Link2,
   LoaderCircle,
   LogOut,
+  MessageCircle,
   Moon,
   PawPrint,
   RefreshCw,
@@ -14,6 +15,7 @@ import {
   Sun,
 } from "lucide-react";
 import AutoBotTab from "@/components/AutoBotTab";
+import ChatsTab from "@/components/ChatsTab";
 import ConexionTab from "@/components/ConexionTab";
 import PedidosTab from "@/components/PedidosTab";
 import SeguimientoTab from "@/components/SeguimientoTab";
@@ -22,6 +24,7 @@ import { usePanel } from "@/lib/store";
 
 const PESTANAS = [
   { id: "pedidos", etiqueta: "Pedidos", Icono: PawPrint },
+  { id: "chats", etiqueta: "Chats", Icono: MessageCircle },
   { id: "autobot", etiqueta: "Auto-Bot", Icono: Bot },
   { id: "seguimiento", etiqueta: "Seguimiento", Icono: HeartHandshake },
   { id: "conexion", etiqueta: "Conexión", Icono: Link2 },
@@ -227,6 +230,7 @@ function PanelApp({
       ) : panel.datos ? (
         <main>
           {pestana === "pedidos" && <PedidosTab panel={panel} />}
+          {pestana === "chats" && <ChatsTab panel={panel} />}
           {pestana === "autobot" && <AutoBotTab panel={panel} />}
           {pestana === "seguimiento" && <SeguimientoTab panel={panel} />}
           {pestana === "conexion" && <ConexionTab panel={panel} />}
@@ -239,7 +243,7 @@ function PanelApp({
         aria-label="Secciones del panel"
         className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur dark:border-slate-700 dark:bg-slate-900/95"
       >
-        <div className="mx-auto grid max-w-3xl grid-cols-4">
+        <div className="mx-auto grid max-w-3xl grid-cols-5">
           {PESTANAS.map(({ id, etiqueta, Icono }) => (
             <button
               key={id}

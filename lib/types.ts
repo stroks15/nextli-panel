@@ -107,6 +107,41 @@ export interface MensajeLog {
   creadoEn: string;
 }
 
+/** Mensaje ya listo para pintar en la vista de conversación. */
+export interface MensajeChat {
+  id: string;
+  direccion: "entrante" | "saliente" | "sistema";
+  /** Texto visible, sin el prefijo interno de estado de envío. */
+  texto: string;
+  codigo: string;
+  creadoEn: string;
+  /** Solo salientes: enviado | no_enviado | error | desconocido. */
+  estadoEnvio?: "enviado" | "no_enviado" | "error" | "desconocido";
+  detalleEnvio?: string;
+  /** true si lo envió un auto-bot (prefijo interno [bot:...]). */
+  esBot?: boolean;
+}
+
+/** Una conversación agrupada por teléfono canónico, estilo WhatsApp. */
+export interface ConversacionChat {
+  /** Teléfono canónico 52 + 10 dígitos. */
+  telefono: string;
+  /** Nombre del tutor si coincide con un pedido; si no, teléfono formateado. */
+  nombre: string;
+  tutor: string;
+  mascota: string;
+  codigo: string;
+  pedidoId: string;
+  estadoPedido: EstadoPedido | "";
+  ultimoMensaje: string;
+  ultimaDireccion: "entrante" | "saliente" | "sistema";
+  ultimoEn: string;
+  ultimoEntranteEn: string;
+  botPausado: boolean;
+  requiereHumano: boolean;
+  totalMensajes: number;
+}
+
 export interface ConfigWhatsApp {
   phoneNumberId: string;
   wabaId: string;
